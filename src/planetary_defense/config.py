@@ -107,6 +107,17 @@ class Settings:
         """Where briefings are written (BRIEFING_DIR, default ./briefings)."""
         return Path((self.env.get("BRIEFING_DIR") or "briefings").strip()).expanduser()
 
+    def briefing_writer(self) -> str:
+        """Who writes the briefing (BRIEFING_WRITER): rules (default, free), claude-code or api."""
+        writer = (self.env.get("BRIEFING_WRITER") or "rules").strip().lower()
+        if writer not in {"rules", "claude-code", "api"}:
+            raise ConfigError(f"BRIEFING_WRITER must be rules, claude-code or api, got {writer!r}")
+        return writer
+
+    def briefing_claude_model(self) -> str | None:
+        """Optional model for the claude-code writer (BRIEFING_CLAUDE_MODEL, e.g. sonnet); default: the plan's."""
+        return (self.env.get("BRIEFING_CLAUDE_MODEL") or "").strip() or None
+
     def orbit_cache_max_age(self) -> timedelta:
         """How long a cached orbit is used before asking NASA again (ORBIT_CACHE_MAX_AGE_DAYS, default 30)."""
         raw = (self.env.get("ORBIT_CACHE_MAX_AGE_DAYS") or "30").strip()

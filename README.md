@@ -162,63 +162,32 @@ a **3D Space Viewport** (the Control Room's three.js scene, fed by `/trajectory`
 key ("Test: send twice" demonstrates the replay); a compare tray; empty and error states with Retry; and
 keyboard shortcuts (`/` `j` `k` `Enter` `w` `x` `[` `]` `1`–`6` `0` `Esc` `?`).
 
-### 7. Daily briefing agent
+### 7. Daily briefing
 
 ```bash
-neo-briefing --print        # writes briefings/YYYY-MM-DD.md (+ .json) and shows a macOS notification
+neo-briefing --print                       # free, rule-based
+neo-briefing --print --writer claude-code  # Claude, on your Claude subscription
 ```
 
-After each scheduled pipeline run (when `BRIEFING_ENABLED=true` in `.env`), Claude Opus 5.5 reads the
-stored data and writes a short briefing: a headline, an attention level (quiet / watch / warning /
-critical), what deserves a look and why, the data's freshness, and up to three next steps.
+After each scheduled pipeline run (when `BRIEFING_ENABLED=true` in `.env`) the app writes
+`briefings/YYYY-MM-DD.md` (+ `.json`) and shows a macOS notification: a headline, an attention level
+(quiet / watch / warning / critical), what deserves a look and why, the data's freshness and next steps.
 
-* **Read-only by design.** The agent's six tools (`agents/tools.py`) are views over the same services as
-  the REST API and return the same JSON shapes as `openapi.yaml`: summary, pipeline status, objects,
-  one object's detail, predicted passes (scored by the anomaly rules), and the watchlist. It cannot
-  write, call NASA or run commands.
-* **Safe failures.** It checks credentials and the database before spending any tokens; project errors
-  reach the model as short messages (never driver text); a refusal or an unfinished loop is an error,
-  not an empty briefing. The daily job never fails because of the briefing.
-* **Setup:** put a Claude API key in `.env` as `ANTHROPIC_API_KEY` (or run `ant auth login`) and set
-  `BRIEFING_ENABLED=true`. A briefing costs about a cent or two.
-* Exit codes: 0 ok, 1 configuration (no key, rejected key), 3 Claude unavailable, 4 database, 5 no briefing.
+1. **Facts first** (`agents/facts.py`): the day's facts are read through six read-only tools
+   (`agents/tools.py`, the same services and JSON shapes as the REST API): recent alerts, the closest
+   passes, predicted passes with alerts, the watchlist checked against its thresholds, and pipeline
+   health. If the data can't be read, nothing else runs. The facts explain their own fields.
+2. **Who writes it** (`BRIEFING_WRITER`):
+   * `rules` (default, **free**): plain rules over the facts. Always available.
+   * `claude-code`: one `claude -p` call on your **Claude subscription** (no API credits), with the facts
+     in the prompt, **no tools**, and the briefing's JSON Schema for a validated answer. API keys are
+     removed from its environment so it can never bill credits; items naming objects outside the facts
+     are dropped.
+   * `api`: an agent on the Claude API (Opus 5.5) that calls the read-only tools itself; billed per token.
+3. **Any failure falls back to the rules** (signed out, usage limit, offline, a refusal, a malformed
+   answer); the file says who wrote it and why. The daily job never fails because of the briefing.
 
-## Code Layout
-
-The code is one package, `src/planetary_defense/`, in four layers. Each layer imports only from the layers inside it: `domain` imports nothing from the project (and no Streamlit, HTTP or SQL libraries), `application` imports only `domain`, and the entry points (`cli.py`, `ui/app.py`) are the only modules that pick concrete adapters.
-
-```text
-app.py                      # `streamlit run app.py` starts ui/app.py
-src/planetary_defense/
-├── config.py               # Settings: the only code that reads .env / the environment
-├── cli.py                  # Pipeline entry point: arguments, wiring, CLI_OUTCOMES (exit codes)
-├── domain/
-│   ├── models.py           # Asteroid, CloseApproach, Observation, latest(), FeedBatch, runs, alerts, orbits
-│   ├── errors.py           # The NeoError hierarchy (classification only)
-│   ├── units.py            # AU and lunar distance (NeoWs convention: 1 LD = 1/389 AU)
-│   ├── anomaly_rules.py    # Composable alert rules (distance tiers, velocity, size, hazard flag) and thresholds
-│   └── orbital_math.py     # Kepler solver, positions, Earth ephemeris, orbit paths, approach trajectories
-├── application/
-│   ├── ports.py            # Protocols: feed, stores, readers, run log, alerts, orbit source and cache
-│   ├── ingest_feed.py      # IngestService, LogObserver, IngestionRunRecorder, AlertRecorder, DryRunStore
-│   ├── enrich_orbit.py     # OrbitEnricher: cache-first /neo/{id} lookups, Earth- and Sun-centred views
-│   └── dashboard_service.py# Dashboard views from a store or a feed; FallbackReader
-├── infrastructure/
-│   ├── nasa_client.py      # NASA HTTP client (/feed, /neo/{id}): retry profiles, HTTP errors to typed errors
-│   ├── nasa_dto.py         # NASA JSON shapes, validation, mapping to Observation
-│   ├── db.py               # PostgreSQL connections
-│   ├── repository.py       # Asteroid, IngestionRun, Orbit (cache) and Alert repositories
-│   └── error_boundary.py   # CircuitBreaker for interactive callers
-└── ui/
-    ├── app.py              # LiveDashboard (sources, caches, breakers) and the page layout (render)
-    ├── state.py            # Which asteroid the inspector shows (shared by tables and picker)
-    ├── messages.py         # How the dashboard words errors, pipeline status and orbit provenance
-    ├── theme.py            # ASTRAEA palette, severity colours, styling layer
-    └── components/         # command_header, kpi_strip, hazard_alerts, approach_table, orbit_stage
-        └── orbital_3d/     # bridge.py (geometry -> JSON -> page) and frontend/ (index.html, scene.js)
-```
-
-Adapters translate library exceptions (`requests`, `pydantic`, `psycopg`) into `NeoError` subclasses. Entry points catch only `NeoError`; anything else is a bug and crashes with a traceback instead of being reported as an outage. How an error is presented is decided by each entry point: `cli.CLI_OUTCOMES` (exit code and log label) and `ui.messages.UI_MESSAGES` (dashboard text).
+Exit codes: 0 ok (whoever wrote it), 1 configuration, 4 the data couldn't be read.
 
 ### Two tiers of data
 

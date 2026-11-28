@@ -1,15 +1,19 @@
-"""The daily briefing agent: reads the stored data through read-only tools and writes a short briefing.
+"""The daily briefing: what happened, what is coming, and whether the data can be trusted.
 
 Run it with ``neo-briefing`` (or let the daily job run it after the pipeline when
 ``BRIEFING_ENABLED=true``). One run:
 
-1. checks the database first, so a run never spends tokens on data it cannot read;
-2. lets Claude (``claude-opus-5-5``, via the SDK's tool runner) call the tools in
-   ``agents/tools.py`` and answer with a structured :class:`Briefing`;
-3. renders it as Markdown into ``briefings/`` (the day's file is replaced by the newest
-   run; a JSON copy sits next to it) and shows a macOS notification with the headline.
+1. gathers the day's facts through the read-only tools in ``agents/tools.py``
+   (``agents/facts.py``); if the data can't be read, nothing else happens;
+2. builds the free, rule-based briefing from them (always available);
+3. if ``BRIEFING_WRITER`` asks for it, lets Claude write the briefing instead:
+   ``claude-code`` (one call through Claude Code on the operator's Claude subscription,
+   ``agents/claude_code.py``) or ``api`` (an agent on the Claude API with the tools,
+   billed per token). If that fails for any reason, the rule-based briefing is used;
+4. writes ``briefings/YYYY-MM-DD.md`` (+ ``.json``), noting who wrote it, and shows a macOS
+   notification with the headline.
 
-The model only reads. It cannot change data, call NASA or run commands.
+No writer can change data, call NASA or run commands.
 """
 
 from __future__ import annotations
@@ -23,11 +27,13 @@ from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, date, datetime
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import anthropic
-from pydantic import BaseModel, Field
 
+from planetary_defense.agents.claude_code import WriterUnavailable, write_with_claude_code
+from planetary_defense.agents.facts import Facts, FactsUnavailable, gather_facts, rule_briefing
+from planetary_defense.agents.models import Briefing
 from planetary_defense.agents.tools import BriefingData, build_tools
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.config import Settings
@@ -65,23 +71,6 @@ sentences and at most six items, most important first.\
 """
 
 
-class Item(BaseModel):
-    neo_reference_id: str = Field(description="NASA's ID of the object")
-    name: str
-    when: str = Field(description="The pass date (YYYY-MM-DD), or 'ongoing' for a non-pass item")
-    why: str = Field(description="One sentence: what makes it worth the operator's attention")
-
-
-class Briefing(BaseModel):
-    headline: str = Field(description="At most about 80 characters; this becomes the notification")
-    level: Literal["quiet", "watch", "warning", "critical"] = Field(
-        description="Highest attention level the briefing calls for")
-    summary: str = Field(description="Two or three sentences")
-    items: list[Item] = Field(description="At most six, most important first; empty when the sky is quiet")
-    data_health: str = Field(description="One sentence on how fresh and complete the data is")
-    suggested_actions: list[str] = Field(description="Zero to three short, concrete next steps for the operator")
-
-
 class BriefingError(Exception):
     """The model could not produce a briefing (refusal, no structured answer, loop limit)."""
 
@@ -89,9 +78,7 @@ class BriefingError(Exception):
 class ExitCode(IntEnum):
     OK = 0
     CONFIG_ERROR = 1
-    CLAUDE_UNAVAILABLE = 3
     DATABASE_ERROR = 4
-    NO_BRIEFING = 5
 
 
 # --------------------------------------------------------------------------- #
@@ -134,9 +121,9 @@ def write_briefing(client: anthropic.Anthropic, data: BriefingData) -> Briefing:
 LEVEL_MARK: Final = {"quiet": "○ Quiet", "watch": "◐ Watch", "warning": "◑ Warning", "critical": "● Critical"}
 
 
-def to_markdown(b: Briefing, today: date, now: datetime) -> str:
+def to_markdown(b: Briefing, today: date, now: datetime, written_by: str = "rules") -> str:
     lines = [f"# {b.headline}", "", f"**{LEVEL_MARK[b.level]}** · {today.isoformat()} · "
-             f"written {now.astimezone(UTC):%H:%M} UTC by the ASTRAEA briefing agent", "", b.summary, ""]
+             f"{now.astimezone(UTC):%H:%M} UTC · written by {written_by}", "", b.summary, ""]
     if b.items:
         lines += ["## Worth your attention", ""]
         lines += [f"- **{i.name}** (`{i.neo_reference_id}`), {i.when}: {i.why}" for i in b.items]
@@ -147,11 +134,11 @@ def to_markdown(b: Briefing, today: date, now: datetime) -> str:
     return "\n".join(lines)
 
 
-def save(b: Briefing, out_dir: Path, today: date, now: datetime) -> Path:
+def save(b: Briefing, out_dir: Path, today: date, now: datetime, written_by: str = "rules") -> Path:
     """Write ``YYYY-MM-DD.md`` and ``.json``; a later run the same day replaces them."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{today.isoformat()}.md"
-    path.write_text(to_markdown(b, today, now), encoding="utf-8")
+    path.write_text(to_markdown(b, today, now, written_by), encoding="utf-8")
     path.with_suffix(".json").write_text(b.model_dump_json(indent=2), encoding="utf-8")
     return path
 
@@ -208,7 +195,36 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--out", type=Path, help="Folder for the briefings (default: BRIEFING_DIR or ./briefings).")
     parser.add_argument("--no-notify", action="store_true", help="Don't show a macOS notification.")
     parser.add_argument("--print", action="store_true", help="Also print the briefing.")
+    parser.add_argument("--writer", choices=WRITERS,
+                        help="Who writes it: rules (free), claude-code (your Claude subscription) or api "
+                             "(Claude API credits). Default: BRIEFING_WRITER, else rules.")
     return parser.parse_args(argv)
+
+
+WRITERS: Final = ("rules", "claude-code", "api")
+
+
+def choose_writer(
+    writer: str, facts: Facts, draft: Briefing, data: BriefingData, settings: Settings,
+    make_client: Callable[[], anthropic.Anthropic], claude_code: Callable[..., Briefing],
+) -> tuple[Briefing, str]:
+    """The briefing and who wrote it; any model failure falls back to the rule-based draft."""
+    try:
+        if writer == "claude-code":
+            written = claude_code(facts, draft, model=settings.briefing_claude_model())
+            return written, "Claude (Claude Code subscription)"
+        if writer == "api":
+            client = make_client()
+            if not has_credentials(client):
+                raise WriterUnavailable("no Claude API credentials (ANTHROPIC_API_KEY or `ant auth login`)")
+            return write_briefing(client, data), f"Claude API ({MODEL})"
+    except (WriterUnavailable, BriefingError) as exc:
+        logger.warning("Claude could not write the briefing, using the rules instead: %s", exc)
+        return draft, f"rules (Claude unavailable: {exc})"
+    except anthropic.AnthropicError as exc:  # API errors: auth, rate limit, connection, ...
+        logger.warning("Claude API error, using the rules instead: %s", type(exc).__name__)
+        return draft, f"rules (Claude API error: {type(exc).__name__})"
+    return draft, "rules"
 
 
 def main(
@@ -217,6 +233,7 @@ def main(
     settings: Settings | None = None,
     open_data: DataFactory = open_postgres_data,
     make_client: Callable[[], anthropic.Anthropic] = anthropic.Anthropic,
+    claude_code: Callable[..., Briefing] = write_with_claude_code,
     notifier: Callable[[Briefing], None] = notify,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
@@ -224,55 +241,34 @@ def main(
     logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S")
     try:
-        settings = settings or Settings.load()  # also loads .env, where ANTHROPIC_API_KEY can live
+        settings = settings or Settings.load()
         if args.if_enabled and not settings.briefing_enabled():
             return ExitCode.OK
+        writer = args.writer or settings.briefing_writer()
         now = clock()
         today = now.date()
         out_dir = args.out or settings.briefing_dir()
-        client = make_client()
-        if not has_credentials(client):  # before touching the database or spending anything
-            raise ConfigError("No Claude API credentials: set ANTHROPIC_API_KEY in .env (or run `ant auth login`)")
         with open_data(settings, today, now) as data:
-            data.catalog.summary(today)  # fail fast, before any tokens are spent, if the data can't be read
-            briefing = write_briefing(client, data)
+            facts = gather_facts(data)  # nothing else runs if the data can't be read
+            draft = rule_briefing(facts)
+            briefing, written_by = choose_writer(writer, facts, draft, data, settings, make_client, claude_code)
     except ConfigError as exc:
         logger.error("Configuration error: %s", exc)
         return ExitCode.CONFIG_ERROR
-    except StorageError as exc:
-        logger.error("Database error: %s", exc)
+    except (StorageError, FactsUnavailable) as exc:
+        logger.error("Could not read the data: %s", exc)
         return ExitCode.DATABASE_ERROR
     except NeoError as exc:
         logger.error("Could not read the data: %s", exc)
         return ExitCode.DATABASE_ERROR
-    except anthropic.AuthenticationError:
-        logger.error("Claude rejected the credentials: set ANTHROPIC_API_KEY in .env (or run `ant auth login`)")
-        return ExitCode.CONFIG_ERROR
-    except anthropic.RateLimitError:
-        logger.error("Claude is rate limited; the next scheduled run will try again")
-        return ExitCode.CLAUDE_UNAVAILABLE
-    except anthropic.APIStatusError as exc:
-        logger.error("Claude API error %s: %s", exc.status_code, exc.message)
-        return ExitCode.CLAUDE_UNAVAILABLE
-    except anthropic.APIConnectionError:
-        logger.error("Could not reach the Claude API (no internet?)")
-        return ExitCode.CLAUDE_UNAVAILABLE
-    except anthropic.AnthropicError as exc:  # e.g. no credentials configured at all
-        logger.error("Claude client error: %s", exc)
-        return ExitCode.CONFIG_ERROR
-    except BriefingError as exc:
-        logger.error("%s", exc)
-        return ExitCode.NO_BRIEFING
 
-    path = save(briefing, out_dir, today, now)
-    logger.info("Briefing (%s): %s -> %s", briefing.level, briefing.headline, path)
+    path = save(briefing, out_dir, today, now, written_by)
+    logger.info("Briefing (%s, by %s): %s -> %s", briefing.level, written_by, briefing.headline, path)
     if args.print:
         print(path.read_text(encoding="utf-8"))
     if not args.no_notify:
         notifier(briefing)
     return ExitCode.OK
-
-
 
 if __name__ == "__main__":
     sys.exit(main())

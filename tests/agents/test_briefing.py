@@ -19,7 +19,10 @@ from anthropic.lib.tools import ToolError
 
 from api.conftest import NEAR, TODAY, ZOOZVE, seed
 from planetary_defense.agents import briefing as agent
-from planetary_defense.agents.briefing import Briefing, BriefingError, Item, write_briefing
+from planetary_defense.agents.briefing import BriefingError, write_briefing
+from planetary_defense.agents.claude_code import WriterUnavailable, find_claude, write_with_claude_code
+from planetary_defense.agents.facts import gather_facts, rule_briefing
+from planetary_defense.agents.models import Briefing, Item
 from planetary_defense.agents.tools import BriefingData, build_tools
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.config import Settings
@@ -189,15 +192,137 @@ def test_no_briefing_is_an_error_not_an_empty_file(data, message, error):
 
 
 # --------------------------------------------------------------------------- #
+# Facts and the free, rule-based briefing
+# --------------------------------------------------------------------------- #
+
+
+def test_facts_come_from_the_read_tools(data):
+    facts = gather_facts(data)
+    assert [o["neo_reference_id"] for o in facts.recent_alerts] == ["3999999", NEAR]  # last 3 days, watch+
+    assert facts.closest_recent[0]["neo_reference_id"] == NEAR and facts.totals["total_objects"] == 5
+    assert facts.upcoming_soon == [] and facts.watchlist == []
+    assert {NEAR, ZOOZVE} <= facts.known_ids() | {ZOOZVE}
+
+
+def test_the_rule_briefing_leads_with_the_most_urgent(data):
+    b = rule_briefing(gather_facts(data))
+    assert b.level == "critical" and b.headline.startswith("Data stale · Critical: (2026 WN1), 2026-11-20")
+    assert [i.neo_reference_id for i in b.items] == [NEAR, "3999999"]
+    assert "never synced" in b.data_health and any("pipeline log" in a for a in b.suggested_actions)
+
+
+def test_watched_objects_inside_their_threshold_come_first(data, conn):
+    from planetary_defense.domain.catalog import Priority, WatchRequest
+
+    repo = WatchlistRepository(conn)
+    repo.add(WatchRequest(NEAR, Priority.HIGH, alert_threshold_ld=1.0))     # 0.8 LD two days ago: flagged
+    repo.add(WatchRequest(ZOOZVE, Priority.HIGH, alert_threshold_ld=20.0))  # 20 days ago and 2034: not news today
+    facts = gather_facts(data)
+    flags = {w["neo_reference_id"]: (w["recent_pass_inside_threshold"], w["pass_within_a_year_inside_threshold"])
+             for w in facts.watchlist}
+    assert flags == {NEAR: (True, False), ZOOZVE: (False, False)}
+    b = rule_briefing(facts)
+    assert b.items[0].neo_reference_id == NEAR and "inside your 1 LD threshold" in b.items[0].why
+
+
+def test_the_facts_explain_their_own_fields(data):
+    facts = gather_facts(data)
+    assert "older passes are history" in facts.notes["watchlist.recent_pass_inside_threshold"]
+    assert json.loads(facts.to_json())["notes"] == facts.notes
+
+
+def test_a_quiet_day_says_so(conn):
+    b = rule_briefing(gather_facts(data_for(conn)))  # empty database
+    assert b.level == "quiet" and "Quiet sky" in b.headline and b.items == []
+
+
+# --------------------------------------------------------------------------- #
+# Claude Code on the subscription
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Done:
+    stdout: str
+    returncode: int = 0
+    stderr: str = ""
+
+
+def reply(structured: Any, **extra: Any) -> str:
+    return json.dumps({"type": "result", "subtype": "success", "is_error": False, "structured_output": structured,
+                       **extra})
+
+
+TODAYS = GOOD.model_copy(update={"items": [Item(neo_reference_id=NEAR, name="(2026 WN1)", when="2026-11-20",
+                                                   why="Passed inside the Moon's orbit.")]})
+
+
+def test_the_call_has_no_tools_and_no_api_key(data):
+    facts, seen = gather_facts(data), {}
+
+    def run(args, **kw):
+        seen.update(args=args, env=kw["env"])
+        return Done(reply(TODAYS.model_dump()))
+
+    env = {"PATH": "/bin", "ANTHROPIC_API_KEY": "sk-secret", "ANTHROPIC_AUTH_TOKEN": "t", "HOME": "/tmp"}
+    written = write_with_claude_code(facts, rule_briefing(facts), claude="/bin/claude", run=run, env=env)
+    args = seen["args"]
+    assert args[:2] == ["/bin/claude", "-p"] and args[args.index("--tools") + 1] == ""
+    assert "--bare" not in args  # --bare ignores the subscription login
+    assert json.loads(args[args.index("--json-schema") + 1]) == Briefing.model_json_schema()
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert seen["env"]["PATH"] == "/bin" and written == TODAYS
+
+
+def test_invented_objects_are_dropped(data):
+    facts = gather_facts(data)
+    fake = Item(neo_reference_id="123", name="Fake", when="2030-01-01", why="Made up.")
+    invented = TODAYS.model_copy(update={"items": [*TODAYS.items, fake]})
+    written = write_with_claude_code(facts, rule_briefing(facts), claude="/bin/claude",
+                                     run=lambda args, **kw: Done(reply(invented.model_dump())), env={})
+    assert [i.neo_reference_id for i in written.items] == [NEAR]  # in today's facts; "123" is not
+
+
+@pytest.mark.parametrize(("done", "message"), [
+    (Done("", 1, "Not logged in. Run claude /login"), "Not logged in"),
+    (Done(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})), "reported an error"),
+    (Done(reply({"headline": "x"})), "did not match"),
+])
+def test_claude_code_failures_are_writer_unavailable(data, done, message):
+    facts = gather_facts(data)
+    with pytest.raises(WriterUnavailable, match=message):
+        write_with_claude_code(facts, rule_briefing(facts), claude="/bin/claude", run=lambda a, **k: done, env={})
+
+
+def test_a_hung_claude_code_times_out(data):
+    import subprocess
+
+    def hang(args, **kw):
+        raise subprocess.TimeoutExpired(args, kw["timeout"])
+
+    facts = gather_facts(data)
+    with pytest.raises(WriterUnavailable, match="did not answer"):
+        write_with_claude_code(facts, rule_briefing(facts), claude="/bin/claude", run=hang, env={})
+
+
+def test_finding_claude_prefers_claude_bin(tmp_path):
+    binary = tmp_path / "claude"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    assert find_claude({"CLAUDE_BIN": str(binary)}) == str(binary)
+
+
+# --------------------------------------------------------------------------- #
 # Rendering, delivery and the command
 # --------------------------------------------------------------------------- #
 
 
 def test_markdown_and_json_are_written_per_day(tmp_path: Path):
-    path = agent.save(GOOD, tmp_path, TODAY, NOW)
+    path = agent.save(GOOD, tmp_path, TODAY, NOW, "Claude (Claude Code subscription)")
     assert path.name == "2026-11-22.md"
     text = path.read_text()
     assert text.startswith("# Quiet sky; Zoozve's 2034 pass flagged early") and "◐ Watch" in text
+    assert "written by Claude (Claude Code subscription)" in text
     assert "**524522 Zoozve (2002 VE68)** (`2524522`), 2034-10-31: Hazardous" in text
     assert Briefing.model_validate_json(path.with_suffix(".json").read_text()) == GOOD
 
@@ -212,24 +337,62 @@ def test_the_notification_passes_texts_as_arguments(monkeypatch):
     assert not any("end run\"" in a for a in args[:-2])  # the text never becomes part of the script
 
 
-def run_main(conn, tmp_path, client: Any = None, env: dict | None = None, argv: list[str] | None = None):
+def run_main(conn, tmp_path, *, writer: str = "rules", claude_code: Any = None, client: Any = None):
     notified: list[Briefing] = []
 
     @contextmanager
     def open_data(settings, today, now):
         yield data_for(conn)
 
-    code = agent.main(argv or ["--out", str(tmp_path)], settings=Settings(env or ENV), open_data=open_data,
-                      make_client=lambda: cast(Any, client or FakeClient()), notifier=notified.append,
-                      clock=lambda: NOW)
-    return code, notified
+    def no_claude_code(*args, **kwargs):
+        raise AssertionError("the rules writer must not call Claude Code")
+
+    code = agent.main(["--out", str(tmp_path), "--writer", writer], settings=Settings(ENV), open_data=open_data,
+                      make_client=lambda: cast(Any, client or FakeClient()),
+                      claude_code=claude_code or no_claude_code, notifier=notified.append, clock=lambda: NOW)
+    text = (tmp_path / "2026-11-22.md").read_text() if (tmp_path / "2026-11-22.md").exists() else ""
+    return code, notified, text
 
 
-def test_the_command_writes_and_notifies(conn, tmp_path):
+def test_rules_by_default_free_and_always_available(conn, tmp_path):
     seed(conn)
-    code, notified = run_main(conn, tmp_path)
-    assert code == agent.ExitCode.OK and notified == [GOOD]
-    assert (tmp_path / "2026-11-22.md").exists()
+    code, notified, text = run_main(conn, tmp_path)
+    assert code == agent.ExitCode.OK and notified[0].level == "critical" and "written by rules" in text
+
+
+def test_claude_code_writes_it_when_asked(conn, tmp_path):
+    seed(conn)
+    code, notified, text = run_main(conn, tmp_path, writer="claude-code", claude_code=lambda facts, draft, model: GOOD)
+    assert code == agent.ExitCode.OK and notified == [GOOD] and "written by Claude (Claude Code subscription)" in text
+
+
+def test_claude_code_trouble_falls_back_to_the_rules(conn, tmp_path):
+    seed(conn)
+
+    def signed_out(facts, draft, model):
+        raise WriterUnavailable("Claude Code failed (exit 1): Not logged in")
+
+    code, notified, text = run_main(conn, tmp_path, writer="claude-code", claude_code=signed_out)
+    assert code == agent.ExitCode.OK and notified[0].level == "critical"
+    assert "written by rules (Claude unavailable: Claude Code failed (exit 1): Not logged in)" in text
+
+
+def test_the_api_writer_without_credentials_falls_back(conn, tmp_path):
+    seed(conn)
+    code, _, text = run_main(conn, tmp_path, writer="api", client=FakeClient(api_key=None))
+    assert code == agent.ExitCode.OK and "rules (Claude unavailable: no Claude API credentials" in text
+
+
+def test_the_api_writer_with_rejected_credentials_falls_back(conn, tmp_path):
+    seed(conn)
+
+    class Rejecting(FakeClient):
+        def tool_runner(self, **kwargs: Any) -> FakeRunner:
+            response = httpx2.Response(401, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+            raise anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
+
+    code, _, text = run_main(conn, tmp_path, writer="api", client=Rejecting())
+    assert code == agent.ExitCode.OK and "rules (Claude API error: AuthenticationError)" in text
 
 
 def test_the_daily_job_is_a_no_op_unless_enabled(tmp_path):
@@ -241,45 +404,18 @@ def test_the_daily_job_is_a_no_op_unless_enabled(tmp_path):
     assert Settings({**ENV, "BRIEFING_ENABLED": "true"}).briefing_enabled()
 
 
-def test_a_database_outage_spends_no_tokens(tmp_path):
-    client = FakeClient()
-
+def test_a_database_outage_writes_nothing_and_calls_no_model(tmp_path):
     def down(*args):
         raise StorageError("connection refused")
 
-    code = agent.main(["--out", str(tmp_path)], settings=Settings(ENV), open_data=down,
-                      make_client=lambda: cast(Any, client))
-    assert code == agent.ExitCode.DATABASE_ERROR and client.calls == []
+    def no_model(*args, **kwargs):
+        raise AssertionError("no model may run without data")
+
+    code = agent.main(["--out", str(tmp_path), "--writer", "claude-code"], settings=Settings(ENV), open_data=down,
+                      claude_code=no_model)
+    assert code == agent.ExitCode.DATABASE_ERROR and not any(tmp_path.iterdir())
 
 
-def test_rejected_credentials_are_a_configuration_error(conn, tmp_path):
-    seed(conn)
-
-    class Rejecting(FakeClient):
-        def tool_runner(self, **kwargs: Any) -> FakeRunner:
-            response = httpx2.Response(401, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
-            raise anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
-
-    code, notified = run_main(conn, tmp_path, client=Rejecting())
-    assert code == agent.ExitCode.CONFIG_ERROR and notified == [] and not any(tmp_path.iterdir())
-
-
-def test_no_briefing_exits_5_and_writes_nothing(conn, tmp_path):
-    seed(conn)
-    code, _ = run_main(conn, tmp_path, client=FakeClient(FakeMessage("refusal", None)))
-    assert code == agent.ExitCode.NO_BRIEFING and not any(tmp_path.iterdir())
-
-
-
-def test_missing_credentials_stop_before_the_database(tmp_path):
-    def must_not_open(*args):
-        raise AssertionError("no credentials: the database must not be touched")
-
-    code = agent.main(["--out", str(tmp_path)], settings=Settings(ENV), open_data=must_not_open,
-                      make_client=lambda: cast(Any, FakeClient(api_key=None)))
+def test_an_unknown_writer_is_a_configuration_error(tmp_path):
+    code = agent.main(["--out", str(tmp_path)], settings=Settings({**ENV, "BRIEFING_WRITER": "gpt"}))
     assert code == agent.ExitCode.CONFIG_ERROR
-
-
-def test_credentials_from_a_real_client_are_detected():
-    assert agent.has_credentials(anthropic.Anthropic(api_key="sk-test"))
-    assert not agent.has_credentials(FakeClient(api_key=None))
