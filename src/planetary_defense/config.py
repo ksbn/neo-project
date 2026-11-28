@@ -10,6 +10,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import timedelta
+from pathlib import Path
 from typing import Self
 
 from dotenv import load_dotenv
@@ -97,6 +98,25 @@ class Settings:
             return AlertThresholds(**overrides)
         except ValueError as exc:
             raise ConfigError(f"Invalid alert thresholds: {exc}") from None
+
+    def briefing_enabled(self) -> bool:
+        """Whether the daily job writes a briefing after each run (BRIEFING_ENABLED, default false)."""
+        return (self.env.get("BRIEFING_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def briefing_dir(self) -> Path:
+        """Where briefings are written (BRIEFING_DIR, default ./briefings)."""
+        return Path((self.env.get("BRIEFING_DIR") or "briefings").strip()).expanduser()
+
+    def briefing_writer(self) -> str:
+        """Who writes the briefing (BRIEFING_WRITER): rules (default, free), claude-code or api."""
+        writer = (self.env.get("BRIEFING_WRITER") or "rules").strip().lower()
+        if writer not in {"rules", "claude-code", "api"}:
+            raise ConfigError(f"BRIEFING_WRITER must be rules, claude-code or api, got {writer!r}")
+        return writer
+
+    def briefing_claude_model(self) -> str | None:
+        """Optional model for the claude-code writer (BRIEFING_CLAUDE_MODEL, e.g. sonnet); default: the plan's."""
+        return (self.env.get("BRIEFING_CLAUDE_MODEL") or "").strip() or None
 
     def orbit_cache_max_age(self) -> timedelta:
         """How long a cached orbit is used before asking NASA again (ORBIT_CACHE_MAX_AGE_DAYS, default 30)."""

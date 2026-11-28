@@ -8,3 +8,6 @@ __pycache__/
 *.pyc
 *.egg-info/
 build/
+
+# Daily briefings written by neo-briefing (your own notes, not code)
+briefings/

@@ -43,4 +43,14 @@ fi
 start_date="$(date -v-2d +%F)"
 end_date="$(date +%F)"
 log "Running pipeline for $start_date to $end_date"
-exec "$PROJECT_DIR/scripts/run_pipeline.sh" --start "$start_date" --end "$end_date"
+status=0
+"$PROJECT_DIR/scripts/run_pipeline.sh" --start "$start_date" --end "$end_date" || status=$?
+
+# The briefing agent, after a successful run, when BRIEFING_ENABLED=true in .env. Best effort: a briefing
+# that can't be written (no API key, Claude unreachable) never changes this job's exit code.
+if [ "$status" -eq 0 ]; then
+    PYTHON="$PROJECT_DIR/venv/bin/python"; [ -x "$PYTHON" ] || PYTHON="python3"
+    PYTHONPATH="$PROJECT_DIR/src" "$PYTHON" -m planetary_defense.agents.briefing --if-enabled \
+        || log "Briefing not written (exit $?); the data itself is fine"
+fi
+exit "$status"
