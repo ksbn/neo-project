@@ -23,7 +23,8 @@ info:
     a reference to an object that does not exist, or an idempotency key reused with a
     different body.
 
-    **Idempotency.** `POST /watchlist` accepts an optional `Idempotency-Key` header. Retrying
+    **Idempotency.** `POST /watchlist` and `POST /watchlist-proposals/{proposal_id}/approve` accept an
+    optional `Idempotency-Key` header. Retrying
     with the same key and the same body returns the original `201` response (with
     `Idempotent-Replayed: true`) instead of creating a second entry; the same key with a
     different body is rejected with `422` (`IDEMPOTENCY_KEY_REUSED`). Keys are kept for 24 hours.
@@ -44,6 +45,10 @@ tags:
     description: Objects an operator has chosen to follow.
   - name: Summary
     description: Aggregates for dashboard KPIs.
+  - name: Watchlist proposals
+    description: |
+      The Watchlist Analyst proposes objects worth watching (ADR 0004). It only ever creates
+      `pending` proposals; an object joins the watchlist only when an operator approves one.
 paths:
   /objects:
     get:
@@ -245,6 +250,178 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /watchlist-proposals:
+    get:
+      tags: [Watchlist proposals]
+      operationId: listWatchlistProposals
+      summary: List watchlist proposals
+      description: Proposals from the Watchlist Analyst, newest first, optionally filtered by status.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Only proposals in this state.
+          schema:
+            $ref: '#/components/schemas/ProposalStatus'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: A page of proposals.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatchlistProposalPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /watchlist-proposals/analyze:
+    post:
+      tags: [Watchlist proposals]
+      operationId: analyzeWatchlistCandidates
+      summary: Analyze stored data and propose objects to watch
+      description: |
+        Selects candidates with deterministic rules (a close pass, a potentially hazardous object
+        passing close, a fast close pass, or a large object inside 50 LD; recorded passes of the last
+        30 days and predicted passes within `horizon_days`), skips objects already watched or already
+        proposed for the same pass, and writes one `pending` proposal per object. A free LLM provider,
+        when configured, only writes the reasons; if it is not configured, rate-limited, times out or
+        answers outside the schema, deterministic reasons are used and `fallback_used` says why.
+
+        Safe to retry: an object has at most one pending proposal, and a pass that was already
+        proposed (pending, approved or rejected) is never proposed again. Nothing is added to the
+        watchlist.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalyzeRequest'
+      responses:
+        '200':
+          description: What the analysis found and the proposals it created or updated.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /watchlist-proposals/{proposal_id}/approve:
+    post:
+      tags: [Watchlist proposals]
+      operationId: approveWatchlistProposal
+      summary: Approve a proposal and add the object to the watchlist
+      description: |
+        The only way a proposal reaches the watchlist. Idempotent twice over: approving an
+        already-approved proposal returns its entry with `200`; an object already on the watchlist is
+        linked, not duplicated; and an `Idempotency-Key` retry replays the original response. A
+        rejected proposal cannot be approved (`409 INVALID_TRANSITION`).
+      parameters:
+        - $ref: '#/components/parameters/ProposalId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalRequest'
+      responses:
+        '200':
+          description: Already approved, or the object was already watched; the existing entry.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatchlistEntry'
+        '201':
+          description: |
+            Approved and added to the watchlist, or (with `Idempotent-Replayed: true`) the response to
+            an earlier identical request with the same `Idempotency-Key`.
+          headers:
+            Location:
+              description: URL of the object that is now watched.
+              schema:
+                type: string
+                format: uri-reference
+            Idempotent-Replayed:
+              description: '`true` when the response was replayed for a retried request.'
+              schema:
+                type: string
+                enum: ['true', 'false']
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatchlistEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /watchlist-proposals/{proposal_id}/reject:
+    post:
+      tags: [Watchlist proposals]
+      operationId: rejectWatchlistProposal
+      summary: Reject a proposal
+      description: |
+        Marks a pending proposal as rejected; rejecting it again returns it unchanged. An approved
+        proposal cannot be rejected (`409 INVALID_TRANSITION`); remove the watchlist entry instead.
+        The same pass is never proposed again.
+      parameters:
+        - $ref: '#/components/parameters/ProposalId'
+      responses:
+        '200':
+          description: The rejected proposal.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatchlistProposal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /summary:
     get:
       tags: [Summary]
@@ -373,6 +550,14 @@ components:
         minimum: 0
         maximum: 100000
         default: 0
+    ProposalId:
+      name: proposal_id
+      in: path
+      required: true
+      description: ID of the watchlist proposal.
+      schema:
+        type: string
+        format: uuid
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -445,6 +630,23 @@ components:
                 reason: already on the watchlist
             request_id: 6f1c2a9e4b8d4c3e
             timestamp: '2026-11-22T19:40:00Z'
+    InvalidTransition:
+      description: The proposal is not in a state that allows this action.
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: INVALID_TRANSITION
+            message: The proposal was rejected, so it cannot be approved.
+            details:
+              - field: path.proposal_id
+                reason: status is rejected
+            request_id: 6f1c2a9e4b8d4c3e
+            timestamp: '2026-11-28T19:40:00Z'
     UnprocessableEntity:
       description: |
         The body was read but is not acceptable: a field fails its constraints
@@ -776,7 +978,7 @@ components:
           description: Lower-case labels (letters, digits and dashes, at most 24 characters).
     WatchlistEntry:
       type: object
-      required: [id, neo_reference_id, name, priority, alert_threshold_ld, note, tags, created_at]
+      required: [id, neo_reference_id, name, priority, alert_threshold_ld, note, tags, created_at, proposal_id]
       properties:
         id:
           type: string
@@ -799,6 +1001,195 @@ components:
         created_at:
           type: string
           format: date-time
+          description: When the object joined the watchlist (for an approved proposal, when it was approved).
+        proposal_id:
+          type: [string, 'null']
+          format: uuid
+          description: The approved proposal this entry came from; `null` when it was added directly. Added by ADR 0004.
+    ProposalStatus:
+      type: string
+      description: '`pending` until an operator decides; `approved` objects are on the watchlist.'
+      enum: [pending, approved, rejected]
+    ProposalTrigger:
+      type: string
+      description: |
+        Why the rules selected the object: `close_pass` (inside the warning distance, 5 LD by default),
+        `hazardous_close_pass` (potentially hazardous and inside 20 LD), `fast_close_pass` (at least
+        30 km/s and inside 20 LD), `large_object` (at least 1 km across and inside 50 LD).
+      enum: [close_pass, hazardous_close_pass, fast_close_pass, large_object]
+    ProposalMetrics:
+      type: object
+      description: The pass the proposal is based on, as it was when the proposal was made.
+      required: [approach_date, approach_kind, miss_distance_ld, relative_velocity_km_s, estimated_diameter_max_m,
+                 is_potentially_hazardous, alert_level, triggers]
+      properties:
+        approach_date:
+          type: string
+          format: date
+        approach_kind:
+          type: string
+          enum: [recorded, predicted]
+          description: A pass the pipeline recorded, or one NASA/JPL predicts from the cached orbit.
+        miss_distance_ld:
+          type: number
+          minimum: 0
+        relative_velocity_km_s:
+          type: number
+          minimum: 0
+        estimated_diameter_max_m:
+          type: [number, 'null']
+          minimum: 0
+          description: Upper diameter estimate in metres; `null` when unknown.
+        is_potentially_hazardous:
+          type: boolean
+        alert_level:
+          description: The worst anomaly-rule alert for this pass; `null` when none fires.
+          oneOf:
+            - $ref: '#/components/schemas/Severity'
+            - type: 'null'
+        triggers:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ProposalTrigger'
+    WatchlistProposal:
+      type: object
+      required: [id, neo_reference_id, name, status, reason, metrics_snapshot, source, provider, model,
+                 created_at, updated_at, decided_at, watchlist_entry_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        neo_reference_id:
+          $ref: '#/components/schemas/NeoReferenceId'
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/ProposalStatus'
+        reason:
+          type: string
+          description: Why the object is worth watching, in one or two sentences.
+        metrics_snapshot:
+          $ref: '#/components/schemas/ProposalMetrics'
+        source:
+          type: string
+          enum: [llm, rules]
+          description: Who wrote the reason; the selection itself is always made by the rules.
+        provider:
+          type: [string, 'null']
+          enum: [openrouter, gemini, groq, ollama, null]
+          description: The LLM provider that wrote the reason; `null` for `rules`.
+        model:
+          type: [string, 'null']
+          description: The LLM model that wrote the reason; `null` for `rules`.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: Changes when a pending proposal is refreshed for a newer pass, or decided.
+        decided_at:
+          type: [string, 'null']
+          format: date-time
+          description: When it was approved or rejected; `null` while pending.
+        watchlist_entry_id:
+          type: [string, 'null']
+          format: uuid
+          description: The watchlist entry an approval created or linked; `null` otherwise.
+    WatchlistProposalPage:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WatchlistProposal'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    AnalyzeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        max_proposals:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+          description: Most new or updated proposals to write in this run, most significant first.
+        horizon_days:
+          type: integer
+          minimum: 1
+          maximum: 3653
+          default: 365
+          description: How far ahead predicted passes are considered.
+        use_llm:
+          type: boolean
+          default: true
+          description: Let the configured LLM provider write the reasons; `false` uses the rules directly.
+    AnalysisResult:
+      type: object
+      required: [candidates, created, updated, unchanged, source, provider, model, fallback_used, fallback_reason,
+                 proposals]
+      properties:
+        candidates:
+          type: integer
+          minimum: 0
+          description: Objects the rules selected and that are not watched yet.
+        created:
+          type: integer
+          minimum: 0
+        updated:
+          type: integer
+          minimum: 0
+          description: Pending proposals refreshed because a newer pass now qualifies.
+        unchanged:
+          type: integer
+          minimum: 0
+          description: Candidates already proposed for the same pass (pending, approved or rejected).
+        source:
+          type: string
+          enum: [llm, rules]
+          description: Who wrote the reasons of the proposals in this response.
+        provider:
+          type: [string, 'null']
+          enum: [openrouter, gemini, groq, ollama, null]
+        model:
+          type: [string, 'null']
+        fallback_used:
+          type: boolean
+          description: '`true` when an LLM was asked for but the rules wrote the reasons instead.'
+        fallback_reason:
+          type: [string, 'null']
+          description: Why the fallback was used, e.g. "no LLM provider is configured" or "groq rate-limited".
+        proposals:
+          type: array
+          description: The proposals created or updated by this run.
+          items:
+            $ref: '#/components/schemas/WatchlistProposal'
+    ApprovalRequest:
+      type: object
+      additionalProperties: false
+      description: How to watch the object; every field is optional.
+      properties:
+        priority:
+          $ref: '#/components/schemas/Priority'
+        alert_threshold_ld:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 100
+          description: Flag passes closer than this; defaults to `null` (no threshold).
+        note:
+          type: [string, 'null']
+          maxLength: 500
+          description: Defaults to the proposal's reason.
+        tags:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9-]{0,23}$'
     WatchlistPage:
       type: object
       required: [items, pagination]
@@ -1023,6 +1414,7 @@ components:
             - VALIDATION_FAILED
             - UNKNOWN_OBJECT
             - IDEMPOTENCY_KEY_REUSED
+            - INVALID_TRANSITION
             - RATE_LIMITED
             - INTERNAL_ERROR
             - STORAGE_UNAVAILABLE
