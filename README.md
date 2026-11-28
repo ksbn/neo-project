@@ -162,6 +162,27 @@ a **3D Space Viewport** (the Control Room's three.js scene, fed by `/trajectory`
 key ("Test: send twice" demonstrates the replay); a compare tray; empty and error states with Retry; and
 keyboard shortcuts (`/` `j` `k` `Enter` `w` `x` `[` `]` `1`–`6` `0` `Esc` `?`).
 
+### 7. Daily briefing agent
+
+```bash
+neo-briefing --print        # writes briefings/YYYY-MM-DD.md (+ .json) and shows a macOS notification
+```
+
+After each scheduled pipeline run (when `BRIEFING_ENABLED=true` in `.env`), Claude Opus 5.5 reads the
+stored data and writes a short briefing: a headline, an attention level (quiet / watch / warning /
+critical), what deserves a look and why, the data's freshness, and up to three next steps.
+
+* **Read-only by design.** The agent's six tools (`agents/tools.py`) are views over the same services as
+  the REST API and return the same JSON shapes as `openapi.yaml`: summary, pipeline status, objects,
+  one object's detail, predicted passes (scored by the anomaly rules), and the watchlist. It cannot
+  write, call NASA or run commands.
+* **Safe failures.** It checks credentials and the database before spending any tokens; project errors
+  reach the model as short messages (never driver text); a refusal or an unfinished loop is an error,
+  not an empty briefing. The daily job never fails because of the briefing.
+* **Setup:** put a Claude API key in `.env` as `ANTHROPIC_API_KEY` (or run `ant auth login`) and set
+  `BRIEFING_ENABLED=true`. A briefing costs about a cent or two.
+* Exit codes: 0 ok, 1 configuration (no key, rejected key), 3 Claude unavailable, 4 database, 5 no briefing.
+
 ## Code Layout
 
 The code is one package, `src/planetary_defense/`, in four layers. Each layer imports only from the layers inside it: `domain` imports nothing from the project (and no Streamlit, HTTP or SQL libraries), `application` imports only `domain`, and the entry points (`cli.py`, `ui/app.py`) are the only modules that pick concrete adapters.
