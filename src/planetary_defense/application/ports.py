@@ -9,6 +9,7 @@ Only ``domain`` types appear here, so no port depends on an adapter module.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
@@ -37,6 +38,14 @@ from planetary_defense.domain.models import (
     Severity,
     UpcomingApproach,
     UpsertResult,
+)
+from planetary_defense.domain.proposals import (
+    ApprovalChoice,
+    Candidate,
+    ProposalStatus,
+    Provider,
+    Reason,
+    WatchlistProposal,
 )
 
 
@@ -143,4 +152,55 @@ class WatchlistStore(Protocol):
 
     def entries(self, limit: int, offset: int) -> WatchlistPage:
         """Newest first."""
+        ...
+
+
+class LlmClient(Protocol):
+    """A language model that answers with JSON text. Implementations: infrastructure/llm.py (OpenRouter,
+    Gemini, Groq, Ollama) and test fakes. Raises LlmUnavailable on any failure."""
+
+    @property
+    def provider(self) -> Provider: ...
+
+    @property
+    def model(self) -> str: ...
+
+    def complete_json(self, system: str, user: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class ApprovalOutcome:
+    """The watchlist entry an approval produced, and how: created now, already there, or replayed."""
+
+    entry: WatchlistEntry
+    created: bool
+    replayed: bool = False
+
+
+class ProposalStore(Protocol):
+    """Watchlist Analyst proposals (ADR 0004). Only ``approve`` touches the watchlist."""
+
+    def watched_ids(self) -> set[str]: ...
+
+    def proposed_passes(self, neo_reference_ids: Sequence[str]) -> dict[str, dict[date, ProposalStatus]]:
+        """Every pass already proposed for these objects, with its proposal's status."""
+        ...
+
+    def create(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
+        """A new pending proposal; None if a concurrent run already proposed this object or pass."""
+        ...
+
+    def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
+        """Move the object's pending proposal to a newer pass; None if it is no longer pending."""
+        ...
+
+    def proposals(self, status: ProposalStatus | None, limit: int, offset: int) -> tuple[list[WatchlistProposal], int]:
+        ...
+
+    def approve(self, proposal_id: str, choice: ApprovalChoice, claim: IdempotencyClaim | None) -> ApprovalOutcome:
+        """Raises NotFound, InvalidTransition (rejected) or IdempotencyKeyReused."""
+        ...
+
+    def reject(self, proposal_id: str) -> WatchlistProposal:
+        """Raises NotFound or InvalidTransition (approved)."""
         ...

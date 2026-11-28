@@ -189,6 +189,32 @@ After each scheduled pipeline run (when `BRIEFING_ENABLED=true` in `.env`) the a
 
 Exit codes: 0 ok (whoever wrote it), 1 configuration, 4 the data couldn't be read.
 
+### 8. Watchlist Analyst (proposals with human approval)
+
+```bash
+curl -X POST localhost:8010/api/v1/watchlist-proposals/analyze -H 'Content-Type: application/json' -d '{}'
+curl 'localhost:8010/api/v1/watchlist-proposals?status=pending'
+curl -X POST localhost:8010/api/v1/watchlist-proposals/<id>/approve -H 'Idempotency-Key: approve-<id>' \
+     -H 'Content-Type: application/json' -d '{"priority": "high"}'
+curl -X POST localhost:8010/api/v1/watchlist-proposals/<id>/reject
+curl localhost:8010/api/v1/watchlist
+```
+
+The analyst **proposes**; only `approve` adds to the watchlist ([ADR 0004](docs/adr/0004-watchlist-analyst-proposals.md)).
+
+1. **The rules choose** (`domain/proposals.py`): a pass ≤ 5 LD, a potentially hazardous object ≤ 20 LD, a
+   pass ≥ 30 km/s ≤ 20 LD, or an object ≥ 1 km ≤ 50 LD; recorded passes of the last 30 days and predicted
+   passes within `horizon_days`. One proposal per object (its strongest pass); watched objects are skipped.
+2. **A free LLM writes the reasons** (optional; `infrastructure/llm.py`): OpenRouter, Gemini, Groq or a
+   local Ollama, configured in `.env` (see `.env.example`). The answer must match a strict JSON schema;
+   objects the model invents are ignored. Timeouts and bounded retries with backoff (honouring
+   `Retry-After`). **Any failure falls back to rule-based reasons**, and the response says so
+   (`source`, `fallback_used`, `fallback_reason`). No Claude Code, no Claude subscription.
+3. **Safe to retry:** a pass already proposed (pending, approved or rejected) is never proposed again, an
+   object has at most one pending proposal (a stronger new pass refreshes it), and the database enforces
+   both. Approving twice returns the same entry (`200`); an `Idempotency-Key` retry replays the `201`;
+   the same key with a different body is `422`. A rejected proposal can't be approved (`409`).
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.

@@ -139,6 +139,7 @@ class WatchlistEntry:
     note: str | None
     tags: tuple[str, ...]
     created_at: datetime
+    proposal_id: str | None = None  # the approved proposal it came from (ADR 0004)
 
 
 @dataclass(frozen=True)

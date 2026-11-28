@@ -205,8 +205,8 @@ class ObjectRepository:
 
 IDEMPOTENCY_TTL: Final = timedelta(hours=24)
 
-_ENTRY_COLUMNS: Final = "w.id::text, w.neo_reference_id, a.name, w.priority, w.alert_threshold_ld, w.note, w.tags, " \
-                        "w.created_at"
+ENTRY_COLUMNS: Final = ("w.id::text, w.neo_reference_id, a.name, w.priority, w.alert_threshold_ld, w.note, w.tags, "
+                        "w.created_at, w.proposal_id::text")
 
 _INSERT: Final = f"""
     WITH w AS (
@@ -214,35 +214,56 @@ _INSERT: Final = f"""
         VALUES (%s, %s, %s, %s, %s)
         RETURNING *
     )
-    SELECT {_ENTRY_COLUMNS} FROM w JOIN asteroids a USING (neo_reference_id)
+    SELECT {ENTRY_COLUMNS} FROM w JOIN asteroids a USING (neo_reference_id)
 """
 
-
 _FIND_KEY: Final = """
-    SELECT request_hash, response_body FROM idempotency_keys
+    SELECT request_hash, status_code, response_body FROM idempotency_keys
     WHERE scope = %s AND key = %s AND expires_at > NOW()
 """
 _STORE_KEY: Final = """
     INSERT INTO idempotency_keys (scope, key, request_hash, status_code, response_body, expires_at)
-    VALUES (%s, %s, %s, 201, %s, NOW() + %s)
+    VALUES (%s, %s, %s, %s, %s, NOW() + %s)
 """
 
 
-def _entry(r: Sequence[Any]) -> WatchlistEntry:
-    wid, ref, name, priority, threshold, note, tags, created = r
-    return WatchlistEntry(wid, ref, name, Priority(priority), threshold, note, tuple(tags), created)
+def stored_response(cur: psycopg.Cursor[Any], claim: IdempotencyClaim) -> tuple[int, dict[str, Any]] | None:
+    """Inside a transaction: lock the key, drop expired keys, and return (status, body) stored for it.
+
+    The transaction-scoped advisory lock makes concurrent retries of one key run one after the
+    other instead of racing. Raises IdempotencyKeyReused if the key came with a different request.
+    """
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{claim.scope}\x1f{claim.key}",))
+    cur.execute("DELETE FROM idempotency_keys WHERE expires_at <= NOW()")
+    cur.execute(_FIND_KEY, (claim.scope, claim.key))
+    stored = cur.fetchone()
+    if stored is None:
+        return None
+    if stored[0] != claim.request_hash:
+        raise IdempotencyKeyReused("This Idempotency-Key was already used with a different request body.")
+    return int(stored[1]), stored[2]
 
 
-def _entry_json(e: WatchlistEntry) -> dict[str, Any]:
+def store_response(cur: psycopg.Cursor[Any], claim: IdempotencyClaim, status: int, body: dict[str, Any],
+                   ttl: timedelta = timedelta(hours=24)) -> None:
+    cur.execute(_STORE_KEY, (claim.scope, claim.key, claim.request_hash, status, Jsonb(body), ttl))
+
+
+def entry_from_row(r: Sequence[Any]) -> WatchlistEntry:
+    wid, ref, name, priority, threshold, note, tags, created, proposal_id = r
+    return WatchlistEntry(wid, ref, name, Priority(priority), threshold, note, tuple(tags), created, proposal_id)
+
+
+def entry_to_json(e: WatchlistEntry) -> dict[str, Any]:
     return {"id": e.id, "neo_reference_id": e.neo_reference_id, "name": e.name, "priority": e.priority.value,
             "alert_threshold_ld": e.alert_threshold_ld, "note": e.note, "tags": list(e.tags),
-            "created_at": e.created_at.isoformat()}
+            "created_at": e.created_at.isoformat(), "proposal_id": e.proposal_id}
 
 
-def _entry_from_json(d: dict[str, Any]) -> WatchlistEntry:
+def entry_from_json(d: dict[str, Any]) -> WatchlistEntry:
     return WatchlistEntry(d["id"], d["neo_reference_id"], d["name"], Priority(d["priority"]),
                           d["alert_threshold_ld"], d["note"], tuple(d["tags"]),
-                          datetime.fromisoformat(d["created_at"]))
+                          datetime.fromisoformat(d["created_at"]), d.get("proposal_id"))
 
 
 class WatchlistRepository:
@@ -267,27 +288,17 @@ class WatchlistRepository:
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 if claim is not None:
-                    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                                (f"{claim.scope}\x1f{claim.key}",))
-                    cur.execute("DELETE FROM idempotency_keys WHERE expires_at <= NOW()")
-                    cur.execute(_FIND_KEY, (claim.scope, claim.key))
-                    stored = cur.fetchone()
+                    stored = stored_response(cur, claim)
                     if stored is not None:
-                        if stored[0] != claim.request_hash:
-                            raise IdempotencyKeyReused(
-                                "This Idempotency-Key was already used with a different request body.")
-                        return WatchResult(_entry_from_json(stored[1]), replayed=True)
+                        return WatchResult(entry_from_json(stored[1]), replayed=True)
                 cur.execute(_INSERT, (request.neo_reference_id, request.priority.value, request.alert_threshold_ld,
                                       request.note, list(request.tags)))
                 row = cur.fetchone()
                 if row is None:  # pragma: no cover - the insert returns its row or raises
                     raise StorageError("The watchlist insert returned no row")
-                entry = _entry(row)
+                entry = entry_from_row(row)
                 if claim is not None:
-                    cur.execute(
-                        _STORE_KEY,
-                        (claim.scope, claim.key, claim.request_hash, Jsonb(_entry_json(entry)), self._ttl),
-                    )
+                    store_response(cur, claim, 201, entry_to_json(entry), self._ttl)
         except psycopg.errors.UniqueViolation as exc:
             raise AlreadyWatched(f"Object {request.neo_reference_id} is already on the watchlist.") from exc
         except psycopg.errors.ForeignKeyViolation as exc:
@@ -297,7 +308,7 @@ class WatchlistRepository:
         return WatchResult(entry)
 
     def watch_of(self, neo_reference_id: str) -> WatchlistEntry | None:
-        query = f"SELECT {_ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
+        query = f"SELECT {ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
                 "WHERE w.neo_reference_id = %s"
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
@@ -305,10 +316,10 @@ class WatchlistRepository:
                 row = cur.fetchone()
         except psycopg.Error as exc:
             raise _storage_error("Reading the watchlist", exc) from exc
-        return _entry(row) if row is not None else None
+        return entry_from_row(row) if row is not None else None
 
     def entries(self, limit: int, offset: int) -> WatchlistPage:
-        query = f"SELECT {_ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
+        query = f"SELECT {ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
                 "ORDER BY w.created_at DESC, w.id LIMIT %s OFFSET %s"
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
@@ -318,4 +329,4 @@ class WatchlistRepository:
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             raise _storage_error("Listing the watchlist", exc) from exc
-        return WatchlistPage([_entry(r) for r in rows], int(total[0]) if total else 0)
+        return WatchlistPage([entry_from_row(r) for r in rows], int(total[0]) if total else 0)

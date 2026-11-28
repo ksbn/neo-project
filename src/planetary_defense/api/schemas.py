@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from planetary_defense.domain.catalog import ObjectDetail, ObjectRow, Summary, WatchlistEntry
 from planetary_defense.domain.models import AnomalyAlert, ApproachSummary, Severity
+from planetary_defense.domain.proposals import WatchlistProposal
 from planetary_defense.domain.units import au_to_ld, km_to_ld
 
 NeoId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,20}$")]
@@ -169,12 +170,13 @@ class WatchlistEntryOut(_Out):
     note: str | None
     tags: list[str]
     created_at: datetime
+    proposal_id: str | None
 
     @classmethod
     def of(cls, e: WatchlistEntry) -> WatchlistEntryOut:
         return cls(id=e.id, neo_reference_id=e.neo_reference_id, name=e.name, priority=e.priority.value,
                    alert_threshold_ld=e.alert_threshold_ld, note=e.note, tags=list(e.tags),
-                   created_at=e.created_at.astimezone(UTC))
+                   created_at=e.created_at.astimezone(UTC), proposal_id=e.proposal_id)
 
 
 class ObjectDetailOut(ObjectSummary):
@@ -315,8 +317,96 @@ class TrajectoryOut(_Out):
         })
 
 
+# --------------------------------------------------------------------------- #
+# Watchlist proposals (ADR 0004)
+# --------------------------------------------------------------------------- #
+
+ProposalStatusName = Literal["pending", "approved", "rejected"]
+ProviderName = Literal["openrouter", "gemini", "groq", "ollama"]
+TriggerName = Literal["close_pass", "hazardous_close_pass", "fast_close_pass", "large_object"]
+
+
+class AnalyzeRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    max_proposals: Annotated[int, Field(ge=1, le=50)] = 10
+    horizon_days: Annotated[int, Field(ge=1, le=3653)] = 365
+    use_llm: bool = True
+
+
+class ApprovalRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    priority: PriorityName = "medium"
+    alert_threshold_ld: Annotated[float, Field(gt=0, le=100)] | None = None
+    note: Annotated[str, Field(max_length=500)] | None = None
+    tags: Annotated[list[Tag], Field(max_length=5)] = Field(default_factory=list)
+
+    @field_validator("tags")
+    @classmethod
+    def _unique(cls, tags: list[str]) -> list[str]:
+        if len(set(tags)) != len(tags):
+            raise ValueError("tags must be unique")
+        return tags
+
+
+class ProposalMetricsOut(_Out):
+    approach_date: date
+    approach_kind: Literal["recorded", "predicted"]
+    miss_distance_ld: Annotated[float, Field(ge=0)]
+    relative_velocity_km_s: Annotated[float, Field(ge=0)]
+    estimated_diameter_max_m: Annotated[float, Field(ge=0)] | None
+    is_potentially_hazardous: bool
+    alert_level: SeverityName | None
+    triggers: Annotated[list[TriggerName], Field(min_length=1)]
+
+
+class WatchlistProposalOut(_Out):
+    id: str
+    neo_reference_id: str
+    name: str
+    status: ProposalStatusName
+    reason: str
+    metrics_snapshot: ProposalMetricsOut
+    source: Literal["llm", "rules"]
+    provider: ProviderName | None
+    model: str | None
+    created_at: datetime
+    updated_at: datetime
+    decided_at: datetime | None
+    watchlist_entry_id: str | None
+
+    @classmethod
+    def of(cls, p: WatchlistProposal) -> WatchlistProposalOut:
+        return cls(id=p.id, neo_reference_id=p.neo_reference_id, name=p.name, status=p.status.value,
+                   reason=p.reason, metrics_snapshot=ProposalMetricsOut.model_validate(p.metrics), source=p.source,
+                   provider=p.provider, model=p.model, created_at=p.created_at.astimezone(UTC),
+                   updated_at=p.updated_at.astimezone(UTC),
+                   decided_at=p.decided_at.astimezone(UTC) if p.decided_at else None,
+                   watchlist_entry_id=p.watchlist_entry_id)
+
+
+class WatchlistProposalPageOut(_Out):
+    items: list[WatchlistProposalOut]
+    pagination: Pagination
+
+
+class AnalysisResultOut(_Out):
+    candidates: int
+    created: int
+    updated: int
+    unchanged: int
+    source: Literal["llm", "rules"]
+    provider: ProviderName | None
+    model: str | None
+    fallback_used: bool
+    fallback_reason: str | None
+    proposals: list[WatchlistProposalOut]
+
+
 ErrorCode = Literal["BAD_REQUEST", "NOT_FOUND", "ALREADY_WATCHED", "VALIDATION_FAILED", "UNKNOWN_OBJECT",
-                    "IDEMPOTENCY_KEY_REUSED", "RATE_LIMITED", "INTERNAL_ERROR", "STORAGE_UNAVAILABLE"]
+                    "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "RATE_LIMITED", "INTERNAL_ERROR",
+                    "STORAGE_UNAVAILABLE"]
 
 
 class ErrorDetail(_Out):

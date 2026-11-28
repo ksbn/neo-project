@@ -167,8 +167,8 @@ def test_concurrent_retries_with_one_key_create_exactly_one_entry(db_schema):
             assert rows(conn) == 1
     finally:
         with fresh() as conn:
-            conn.execute("TRUNCATE watchlist, idempotency_keys, anomaly_alerts, orbit_approaches, orbital_elements,"
-                         " close_approaches, asteroids")
+            conn.execute("TRUNCATE watchlist, watchlist_proposals, idempotency_keys, anomaly_alerts, orbit_approaches,"
+                         " orbital_elements, close_approaches, asteroids")
 
 
 def test_request_fingerprint_depends_on_content_only():

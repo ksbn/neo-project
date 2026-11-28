@@ -26,6 +26,7 @@ from planetary_defense.api.schemas import ErrorCode, ErrorDetail, ErrorResponse
 from planetary_defense.domain.errors import (
     AlreadyWatched,
     IdempotencyKeyReused,
+    InvalidTransition,
     NeoError,
     NotFound,
     StorageError,
@@ -52,6 +53,7 @@ API_OUTCOMES: Final[dict[type[NeoError], tuple[int, ErrorCode, str | None]]] = {
     AlreadyWatched: (409, "ALREADY_WATCHED", "body.neo_reference_id"),
     UnknownObject: (422, "UNKNOWN_OBJECT", "body.neo_reference_id"),
     IdempotencyKeyReused: (422, "IDEMPOTENCY_KEY_REUSED", "header.Idempotency-Key"),
+    InvalidTransition: (409, "INVALID_TRANSITION", "path.proposal_id"),
     StorageError: (503, "STORAGE_UNAVAILABLE", None),
     NeoError: (500, "INTERNAL_ERROR", None),
 }

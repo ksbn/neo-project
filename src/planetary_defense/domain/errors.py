@@ -77,3 +77,12 @@ class AlreadyWatched(NeoError):
 
 class IdempotencyKeyReused(NeoError):
     """An idempotency key was sent again with a different request body."""
+
+
+class InvalidTransition(NeoError):
+    """The requested change is not allowed from the current state (e.g. approving a rejected proposal)."""
+
+
+class LlmUnavailable(NeoError):
+    """A language-model provider could not produce a usable answer (not configured, rate-limited,
+    timed out, or answered outside the schema). Callers fall back to deterministic text."""
