@@ -12,7 +12,7 @@ which refer to dependencies defined inside :func:`create_app`.
 
 import logging
 import re
-import uuid
+import uuid as uuidlib
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from datetime import date, timedelta
@@ -30,6 +30,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
 from planetary_defense.api.schemas import (
+    AnalysisResultOut,
+    AnalyzeRequestIn,
+    ApprovalRequestIn,
     ErrorDetail,
     NeoId,
     ObjectDetailOut,
@@ -42,14 +45,20 @@ from planetary_defense.api.schemas import (
     WatchlistEntryCreate,
     WatchlistEntryOut,
     WatchlistPageOut,
+    WatchlistProposalOut,
+    WatchlistProposalPageOut,
 )
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.enrich_orbit import DEFAULT_MAX_AGE
-from planetary_defense.application.ports import OrbitSource
+from planetary_defense.application.ports import LlmClient, OrbitSource
+from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
+from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
 from planetary_defense.domain.errors import NeoError
 from planetary_defense.domain.models import Severity
+from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria, ProposalStatus
 from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
+from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
 from planetary_defense.ui.components.orbital_3d.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
 
@@ -85,8 +94,17 @@ def create_app(
     today: Callable[[], date] = date.today,
     open_orbit_source: OrbitSourceFactory | None = None,
     orbit_max_age: timedelta = DEFAULT_MAX_AGE,
+    llm: LlmClient | None = None,
+    llm_missing_reason: str = "no LLM provider is configured",
+    thresholds: AlertThresholds | None = None,
 ) -> FastAPI:
-    """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only."""
+    """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only.
+
+    ``llm``: the free provider that writes the Watchlist Analyst's reasons; None = rule-based reasons only
+    (``llm_missing_reason`` says why in every analysis result).
+    """
+    rules = default_rules(thresholds)
+    criteria = ProposalCriteria.from_thresholds(thresholds or AlertThresholds())
     reads = read_limiter or RateLimiter(capacity=240, per_second=4)
     writes = write_limiter or RateLimiter(capacity=20, per_second=0.2)
     app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None)
@@ -96,7 +114,7 @@ def create_app(
     @app.middleware("http")
     async def request_id(request: Request, call_next: Callable[[Request], Any]) -> Response:
         incoming = request.headers.get("X-Request-ID", "")
-        request.state.request_id = incoming if _REQUEST_ID.match(incoming) else uuid.uuid4().hex[:16]
+        request.state.request_id = incoming if _REQUEST_ID.match(incoming) else uuidlib.uuid4().hex[:16]
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         return response
@@ -136,6 +154,11 @@ def create_app(
         with open_connection() as conn, (open_orbit_source() if open_orbit_source else nullcontext(None)) as source:
             yield CatalogService(ObjectRepository(conn), AsteroidRepository(conn), OrbitRepository(conn),
                                  WatchlistRepository(conn), orbit_source=source, orbit_max_age=orbit_max_age)
+
+    def analyst() -> Iterator[WatchlistAnalyst]:
+        with open_connection() as conn:
+            yield WatchlistAnalyst(ObjectRepository(conn), OrbitRepository(conn), ProposalRepository(conn), rules,
+                                   criteria, llm=llm, llm_missing_reason=llm_missing_reason)
 
     def client_of(request: Request) -> str:
         return request.client.host if request.client else "unknown"
@@ -236,6 +259,66 @@ def create_app(
                      "Idempotent-Replayed": "true" if result.replayed else "false"},
         )
 
+    # ------------------------------------------------------------ watchlist proposals (ADR 0004)
+
+    @app.get(f"{PREFIX}/watchlist-proposals", dependencies=[Depends(limit_reads)])
+    def list_watchlist_proposals(
+        svc: Annotated[WatchlistAnalyst, Depends(analyst)],
+        status: ProposalStatus | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    ) -> JSONResponse:
+        items, total = svc.proposals(status, limit, offset)
+        body = WatchlistProposalPageOut(items=[WatchlistProposalOut.of(p) for p in items],
+                                        pagination=Pagination.of(total, limit, offset))
+        return JSONResponse(body.model_dump(mode="json"))
+
+    @app.post(f"{PREFIX}/watchlist-proposals/analyze", dependencies=[Depends(limit_writes)])
+    def analyze_watchlist_candidates(
+        svc: Annotated[WatchlistAnalyst, Depends(analyst)],
+        body: Annotated[bytes, Depends(raw_body)],
+    ) -> JSONResponse:
+        try:
+            payload = AnalyzeRequestIn.model_validate_json(body) if body.strip() else AnalyzeRequestIn()
+        except ValidationError as exc:
+            raise classify(exc.errors(), body=True) from exc
+        out = svc.analyze(today(), max_proposals=payload.max_proposals, horizon_days=payload.horizon_days,
+                          use_llm=payload.use_llm)
+        result = AnalysisResultOut(
+            candidates=out.candidates, created=out.created, updated=out.updated, unchanged=out.unchanged,
+            source=out.source, provider=out.provider, model=out.model,
+            fallback_used=out.fallback_used, fallback_reason=out.fallback_reason,
+            proposals=[WatchlistProposalOut.of(p) for p in out.proposals])
+        return JSONResponse(result.model_dump(mode="json"))
+
+    @app.post(PREFIX + "/watchlist-proposals/{proposal_id}/approve", dependencies=[Depends(limit_writes)])
+    def approve_watchlist_proposal(
+        svc: Annotated[WatchlistAnalyst, Depends(analyst)],
+        proposal_id: Annotated[uuidlib.UUID, PathParam()],
+        body: Annotated[bytes, Depends(raw_body)],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=8, max_length=128,
+                                                      pattern=r"^[A-Za-z0-9_.:-]+$")] = None,
+    ) -> JSONResponse:
+        try:
+            payload = ApprovalRequestIn.model_validate_json(body) if body.strip() else ApprovalRequestIn()
+        except ValidationError as exc:
+            raise classify(exc.errors(), body=True) from exc
+        choice = ApprovalChoice(priority=payload.priority, alert_threshold_ld=payload.alert_threshold_ld,
+                                note=payload.note, tags=tuple(payload.tags))
+        result = svc.approve(str(proposal_id), choice, idempotency_key)
+        headers = {"Idempotent-Replayed": "true" if result.replayed else "false"}
+        if result.created:
+            headers["Location"] = f"{PREFIX}/objects/{result.entry.neo_reference_id}"
+        return JSONResponse(WatchlistEntryOut.of(result.entry).model_dump(mode="json"),
+                            status_code=201 if result.created else 200, headers=headers)
+
+    @app.post(PREFIX + "/watchlist-proposals/{proposal_id}/reject", dependencies=[Depends(limit_writes)])
+    def reject_watchlist_proposal(
+        svc: Annotated[WatchlistAnalyst, Depends(analyst)],
+        proposal_id: Annotated[uuidlib.UUID, PathParam()],
+    ) -> JSONResponse:
+        return JSONResponse(WatchlistProposalOut.of(svc.reject(str(proposal_id))).model_dump(mode="json"))
+
     # ------------------------------------------------------------ contract and dashboard
 
     @app.get("/api/openapi.yaml", include_in_schema=False)
@@ -308,5 +391,22 @@ def main() -> None:  # pragma: no cover - starts a server
 
         open_orbit_source = nasa_orbit_source
 
+    # The Watchlist Analyst's free LLM provider (ADR 0004); without one, the rules write the reasons.
+    llm: LlmClient | None = None
+    llm_missing_reason = "no LLM provider is configured"
+    try:
+        llm_config = settings.llm_config()
+    except ConfigError as exc:
+        llm_missing_reason = str(exc)
+        logging.getLogger(__name__).warning("Watchlist Analyst uses rule-based reasons: %s", exc)
+    else:
+        if llm_config is not None:
+            from planetary_defense.infrastructure.llm import HttpLlmClient
+
+            llm = HttpLlmClient(llm_config)
+            logging.getLogger(__name__).info("Watchlist Analyst reasons by %s (%s)", llm.provider, llm.model)
+
     uvicorn.run(create_app(open_connection, open_orbit_source=open_orbit_source,
-                           orbit_max_age=settings.orbit_cache_max_age()), host=args.host, port=args.port)
+                           orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
+                           llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds()),
+                host=args.host, port=args.port)
