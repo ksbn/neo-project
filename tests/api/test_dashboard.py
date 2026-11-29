@@ -38,7 +38,10 @@ def test_the_ui_calls_only_operations_in_the_contract():
             ("POST", "/watchlist-proposals/{}/reject"), ("GET", "/watchlist-proposals")} <= used
     assert used <= contract, used - contract
     fetching = {n for n, s in SOURCES.items() if "fetch(" in s}
-    assert fetching == {"api.js", "viewport-boot.js"}, fetching  # no other side doors
+    assert fetching == {"api.js", "viewport-boot.js", "background.js"}, fetching  # no other side doors
+    background = SOURCES["background.js"]  # only asks whether a media file exists, never the API
+    assert "/api" not in background and re.findall(r'"(media/[^"]+)"', background) == [
+        "media/space.webm", "media/space.mp4"]
 
 
 def test_the_viewport_page_boots_the_shared_scene(api):
@@ -53,11 +56,6 @@ def test_the_viewport_page_boots_the_shared_scene(api):
 def test_api_text_never_goes_into_innerHTML():
     for name, src in SOURCES.items():
         assert not re.search(r"\.(inner|outer)HTML\s*[+]?=|insertAdjacentHTML\(|document\.write\(", src), name
-
-
-def test_static_files_ship_with_the_package():
-    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
-    assert '"planetary_defense.web" = ["static/*"]' in pyproject
 
 
 def test_browsers_recheck_the_dashboard_after_an_update(api):
@@ -76,3 +74,49 @@ def test_the_proposals_inbox_is_on_the_page(api):
     assert 'from "./proposals.js"' in SOURCES["app.js"]
     panel = SOURCES["proposals.js"]
     assert '"Idempotency-Key":' not in panel and "api.approve(" in panel  # the header is set in api.js only
+
+
+# --------------------------------------------------------------------------- background video (media/README.md)
+
+
+def test_the_page_has_an_optional_background_video():
+    page = (STATIC / "index.html").read_text()
+    for marker in ('id="bg-video"', "muted loop playsinline", 'preload="none"', 'poster="media/space-poster.jpg"'):
+        assert marker in page, marker
+    assert "<source" not in page  # chosen by background.js: a missing first <source> can stall the video
+    assert '["media/space.webm", "video/webm"], ["media/space.mp4", "video/mp4"]' in SOURCES["background.js"]
+    assert 'from "./background.js"' in SOURCES["app.js"] and "startBackground();" in SOURCES["app.js"]
+    background = SOURCES["background.js"]
+    assert "prefers-reduced-motion" in background and "saveData" in background and "visibilitychange" in background
+    assert (STATIC / "media" / "README.md").is_file()
+
+
+def test_static_files_and_media_ship_with_the_package():
+    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
+    assert '"planetary_defense.web" = ["static/*", "static/media/*"]' in pyproject
+
+
+def test_media_is_cached_for_a_day_and_streams_with_ranges(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from planetary_defense.api.app import RevalidatedStaticFiles
+
+    (tmp_path / "media").mkdir()
+    (tmp_path / "media" / "space.mp4").write_bytes(bytes(range(256)) * 40)
+    (tmp_path / "app.css").write_text("body{}")
+    app = FastAPI()
+    app.mount("/", RevalidatedStaticFiles(directory=tmp_path, html=True), name="static")
+    client = TestClient(app)
+    video = client.get("/media/space.mp4")
+    assert video.status_code == 200 and video.headers["Cache-Control"] == "public, max-age=86400"
+    part = client.get("/media/space.mp4", headers={"Range": "bytes=0-99"})  # what browsers send to stream video
+    assert part.status_code == 206 and len(part.content) == 100
+    assert client.get("/app.css").headers["Cache-Control"] == "no-cache"  # the app itself still revalidates
+    assert client.get("/media/missing.mp4").status_code == 404
+
+
+def test_the_analyst_panel_sends_the_chosen_horizon():
+    page = (STATIC / "index.html").read_text()
+    assert 'id="horizon"' in page and 'value="3653"' in page
+    assert "horizon_days: horizonDays" in SOURCES["proposals.js"]

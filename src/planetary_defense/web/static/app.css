@@ -473,3 +473,13 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .banner .skipped { flex-basis: 100%; font-size: 0.8rem; }
 .banner .skipped summary { cursor: pointer; color: var(--watch); }
 .banner .skipped ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+
+/* ---------------------------------------------------------------- background video (media/README.md) */
+.backdrop { position: fixed; inset: 0; z-index: -3; pointer-events: none; opacity: 0; transition: opacity 1.2s var(--ease); }
+html.has-video .backdrop, html.has-poster .backdrop { opacity: 1; }
+html.has-video .cosmos, html.has-poster .cosmos { display: none; }
+.bg-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: transparent; }
+/* Keeps text and glass readable over bright footage; darker towards the bottom where the tables are. */
+.backdrop .shade { position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(3, 6, 18, 0.35) 0%, rgba(3, 6, 18, 0.55) 55%, rgba(3, 6, 18, 0.75) 100%); }
+.segmented.compact label { padding: 5px 10px; }

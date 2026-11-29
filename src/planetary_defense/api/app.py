@@ -76,12 +76,16 @@ ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);
 #: without it they guess a freshness lifetime and keep serving a stale app.css after an update.
 REVALIDATE: Final = {"Cache-Control": "no-cache"}
+#: The background video and its poster (web/static/media): large and rarely replaced, so cached for a day.
+MEDIA_CACHE: Final = {"Cache-Control": "public, max-age=86400"}
 
 
 class RevalidatedStaticFiles(StaticFiles):
     def file_response(self, *args: Any, **kwargs: Any) -> Response:
         response = super().file_response(*args, **kwargs)
-        response.headers.update(REVALIDATE)
+        scope = kwargs.get("scope") if "scope" in kwargs else (args[2] if len(args) > 2 else {})
+        media = str((scope or {}).get("path", "")).startswith("/media/")
+        response.headers.update(MEDIA_CACHE if media else REVALIDATE)
         return response
 OrbitSourceFactory = Callable[[], AbstractContextManager[OrbitSource]]
 

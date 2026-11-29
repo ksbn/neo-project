@@ -164,3 +164,33 @@ def test_the_daily_job_runs_the_analyst_before_the_briefing_best_effort():
 @pytest.mark.parametrize(("value", "enabled"), [("true", True), ("1", True), ("yes", True), ("", False), ("no", False)])
 def test_analyst_enabled_setting(value, enabled):
     assert Settings({"ANALYST_ENABLED": value}).analyst_enabled() is enabled
+
+
+@pytest.mark.parametrize(("env", "argv", "expected"), [
+    ({}, [], 365),
+    ({"ANALYST_HORIZON_DAYS": "3653"}, [], 3653),
+    ({"ANALYST_HORIZON_DAYS": "3653"}, ["--horizon-days", "30"], 30),
+])
+def test_the_horizon_comes_from_the_flag_then_the_setting(env, argv, expected):
+    seen: dict[str, Any] = {}
+
+    class Spy:
+        def analyze(self, _today: Any, **kw: Any) -> Any:
+            seen.update(kw)
+            raise StorageError("stop here")
+
+    @contextmanager
+    def open_spy(*_args: Any) -> Iterator[Any]:
+        yield Spy()
+
+    job.main(argv, settings=Settings({"ANALYST_ENABLED": "true", **env}), make_chat=lambda _s: (None, "x"),
+             open_analyst=open_spy, notifier=lambda _n: None)
+    assert seen["horizon_days"] == expected
+
+
+def test_a_bad_horizon_setting_is_a_configuration_error():
+    with pytest.raises(Exception, match="ANALYST_HORIZON_DAYS"):
+        Settings({"ANALYST_HORIZON_DAYS": "forever"}).analyst_horizon_days()
+    assert job.main([], settings=Settings({"ANALYST_HORIZON_DAYS": "0"}), make_chat=lambda _s: (None, "x"),
+                    open_analyst=lambda *_a: (_ for _ in ()).throw(AssertionError("not reached")),
+                    notifier=lambda _n: None) == job.ExitCode.CONFIG_ERROR
