@@ -10,7 +10,8 @@
    with a reason, evidence, suggested priority and threshold, or skips it. Candidates it did not
    decide (no provider, rate limit, timeout, budget) get the deterministic rule proposal, and the
    result says so.
-4. **Store** them as ``pending``. Only :meth:`approve` adds to the watchlist.
+4. **Store** proposals as ``pending`` and the agent's skips as ``dismissed`` (ADR 0006), so the same
+   pass is never sent to the agent again. Only :meth:`approve` adds to the watchlist.
 """
 
 from __future__ import annotations
@@ -176,6 +177,15 @@ class WatchlistAnalyst:
 
         skipped = [Skipped(c.neo_reference_id, c.name, agent.skipped[c.neo_reference_id])
                    for c in chosen if agent and c.neo_reference_id in agent.skipped]
+        if agent and self._chat is not None:
+            for cand in chosen:
+                why = agent.skipped.get(cand.neo_reference_id)
+                if why is None:
+                    continue
+                dismissal = Reason(why, "agent", self._chat.provider, self._chat.model,
+                                   trace=agent.trace_of(cand.neo_reference_id))
+                if self._store.create(cand, dismissal, ProposalStatus.DISMISSED) is None:
+                    unchanged += 1  # a concurrent run decided this pass first
         by_rules = sum(r.source == "rules" for r in reasons.values())
         source: ReasonSource = "agent" if agent and (agent.decisions or agent.skipped) else "rules"
         fallback = self._fallback_reason(chosen, use_llm, agent, by_rules)

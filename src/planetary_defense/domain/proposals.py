@@ -34,6 +34,7 @@ class ProposalStatus(StrEnum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    DISMISSED = "dismissed"  # the agent decided it isn't worth watching (ADR 0006); the operator may overrule
 
 
 @dataclass(frozen=True)

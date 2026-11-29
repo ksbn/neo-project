@@ -97,16 +97,21 @@ class ProposalRepository:
             found.setdefault(ref, {})[day] = ProposalStatus(status)
         return found
 
-    def create(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
+    def create(self, candidate: Candidate, reason: Reason,
+               status: ProposalStatus = ProposalStatus.PENDING) -> WatchlistProposal | None:
+        if status not in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):
+            raise ValueError("analysis only creates pending or dismissed proposals")
         query = """
             INSERT INTO watchlist_proposals (neo_reference_id, basis_date, metrics_snapshot, reason, source,
-                                             provider, model, suggested_priority, suggested_alert_threshold_ld, trace)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                             provider, model, suggested_priority, suggested_alert_threshold_ld, trace,
+                                             status, decided_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    CASE WHEN %s = 'dismissed' THEN clock_timestamp() END)
             ON CONFLICT DO NOTHING
             RETURNING id::text
         """
         return self._write(query, (candidate.neo_reference_id, candidate.approach_date, Jsonb(candidate.metrics()),
-                                   *_reason_values(reason)))
+                                   *_reason_values(reason), status.value, status.value))
 
     def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
         query = """
@@ -178,7 +183,8 @@ class ProposalRepository:
     # ------------------------------------------------------------------ decisions
 
     def approve(self, proposal_id: str, choice: ApprovalChoice, claim: IdempotencyClaim | None) -> ApprovalOutcome:
-        """pending -> approved (adding or linking the watchlist entry); approved -> no-op; rejected -> 409."""
+        """pending or dismissed -> approved (adding or linking the watchlist entry); approved -> no-op;
+        rejected -> 409."""
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 if claim is not None:
@@ -191,7 +197,7 @@ class ProposalRepository:
                     raise InvalidTransition("The proposal was rejected, so it cannot be approved.")
                 entry = self._entry_of(cur, ref, lock=True)
                 created = False
-                if status is ProposalStatus.PENDING:
+                if status in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):
                     if entry is None:
                         cur.execute(
                             f"WITH w AS (INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld, "  # type: ignore[arg-type]
@@ -219,13 +225,13 @@ class ProposalRepository:
             raise _storage_error("Approving a proposal", exc) from exc
 
     def reject(self, proposal_id: str) -> WatchlistProposal:
-        """pending -> rejected; rejected -> no-op; approved -> 409."""
+        """pending or dismissed -> rejected; rejected -> no-op; approved -> 409."""
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 _, status, _ = self._lock(cur, proposal_id)
                 if status is ProposalStatus.APPROVED:
                     raise InvalidTransition("The proposal was approved; remove the watchlist entry instead.")
-                if status is ProposalStatus.PENDING:
+                if status in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):
                     cur.execute("UPDATE watchlist_proposals SET status = 'rejected', decided_at = clock_timestamp(), "
                                 "updated_at = clock_timestamp() WHERE id = %s", (proposal_id,))
                 return self._get(cur, proposal_id)

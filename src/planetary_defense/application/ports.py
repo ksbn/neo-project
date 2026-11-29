@@ -207,8 +207,10 @@ class ProposalStore(Protocol):
         """Every pass already proposed for these objects, with its proposal's status."""
         ...
 
-    def create(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
-        """A new pending proposal; None if a concurrent run already proposed this object or pass."""
+    def create(self, candidate: Candidate, reason: Reason,
+               status: ProposalStatus = ProposalStatus.PENDING) -> WatchlistProposal | None:
+        """A new pending (or, for the agent's skips, dismissed) proposal; None if this object's pass, or a
+        pending proposal of this object, already exists (e.g. written by a concurrent run)."""
         ...
 
     def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:

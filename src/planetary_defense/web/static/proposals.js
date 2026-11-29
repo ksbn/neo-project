@@ -17,7 +17,7 @@ const TRIGGERS = {
   fast_close_pass: ["Fast · close", "trig-fast"],
   large_object: ["Large object", "trig-large"],
 };
-const TABS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"]];
+const TABS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["dismissed", "Dismissed"]];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -75,18 +75,27 @@ export class ProposalsPanel {
     const tabs = $("#proposal-tabs", root);
     clear(tabs, TABS.map(([value, label]) => el("label", {},
       el("input", { type: "radio", name: "proposal-tab", value, checked: value === this.status,
-        onchange: () => { this.status = value; this.limit = PAGE; this.load(); } }),
+        onchange: () => { this.status = value; this.limit = PAGE; this.load({ keep: false }); } }),
       label, el("span", { class: "tab-count", dataset: { tab: value } }))));
   }
 
   // ------------------------------------------------------------------ listing
 
-  async load() {
-    if (!this.list.childElementCount) clear(this.list, [0, 1, 2].map(() => el("div", { class: ["prop-card", "skeleton"] })));
+  /** Only the latest load renders: switching tabs quickly never shows an older tab's answer. */
+  async load({ keep = true } = {}) {
+    const seq = (this.seq = (this.seq ?? 0) + 1);
+    this.list.setAttribute("aria-busy", "true");
+    if (!keep || !this.list.childElementCount) {
+      clear(this.list, [0, 1, 2].map(() => el("div", { class: ["prop-card", "skeleton"] })));
+    }
     try {
       const [{ data }] = await Promise.all([api.proposals({ status: this.status, limit: this.limit }), this.loadCounts()]);
+      if (seq !== this.seq) return;
+      this.list.removeAttribute("aria-busy");
       this.render(data);
     } catch (err) {
+      if (seq !== this.seq) return;
+      this.list.removeAttribute("aria-busy");
       clear(this.list, el("div", { class: ["state", "error", "wide"] }, el("div", { class: "icon" }, "⚠"), err.message,
         err.requestId ? el("div", { class: "rid" }, `request ${err.requestId}`) : null,
         el("button", { class: "btn", type: "button", onclick: () => this.load() }, "Retry")));
@@ -111,6 +120,7 @@ export class ProposalsPanel {
         pending: ["✦", "No pending proposals.", "Press Analyze: the rules scan recent and predicted passes for objects worth watching."],
         approved: ["★", "Nothing approved yet.", "Approved proposals land on the watchlist."],
         rejected: ["✕", "Nothing rejected.", "A rejected pass is never proposed again."],
+        dismissed: ["◌", "The agent hasn't dismissed anything.", "Objects the agent decides aren't worth watching land here; you can still approve them."],
       }[this.status];
       clear(this.list, el("div", { class: ["state", "wide"] }, el("div", { class: "icon" }, empty[0]), empty[1],
         el("div", { class: "muted" }, empty[2])));
@@ -152,15 +162,20 @@ export class ProposalsPanel {
   stamp(p) {
     if (p.status === "approved") return `★ approved ${timeAgo(p.decided_at)}`;
     if (p.status === "rejected") return `rejected ${timeAgo(p.decided_at)}`;
+    if (p.status === "dismissed") return `dismissed by the agent ${timeAgo(p.decided_at)}`;
     return p.updated_at !== p.created_at ? `updated ${timeAgo(p.updated_at)}` : `proposed ${timeAgo(p.created_at)}`;
   }
 
   drawActions(p, box, error) {
     const view = el("button", { class: ["btn", "small", "ghost"], type: "button", title: "Show in the 3D viewport",
       onclick: () => this.onView(p.neo_reference_id) }, "3D");
-    if (p.status !== "pending") { clear(box, view); return; }
-    const reject = el("button", { class: ["btn", "small", "ghost"], type: "button", onclick: () => confirm() }, "Reject");
-    const approve = el("button", { class: ["btn", "small", "primary"], type: "button", onclick: () => this.openApproval(p) }, "★ Approve…");
+    if (p.status !== "pending" && p.status !== "dismissed") { clear(box, view); return; }
+    const dismissed = p.status === "dismissed";
+    const reject = el("button", { class: ["btn", "small", "ghost"], type: "button", onclick: () => confirm(),
+      title: dismissed ? "Agree with the agent: never propose this pass" : null }, "Reject");
+    const approve = el("button", { class: ["btn", "small", dismissed ? "ghost" : "primary"], type: "button",
+      title: dismissed ? "Overrule the agent and watch it" : null, onclick: () => this.openApproval(p) },
+      dismissed ? "★ Approve anyway…" : "★ Approve…");
     const confirm = () => clear(box, el("span", { class: "muted" }, "Reject this pass for good?"),
       el("button", { class: ["btn", "small", "danger"], type: "button", onclick: (e) => this.reject(p, e.target, error) }, "Reject"),
       el("button", { class: ["btn", "small", "ghost"], type: "button", onclick: () => this.drawActions(p, box, error) }, "Keep"));
@@ -203,7 +218,7 @@ export class ProposalsPanel {
       r.agent_turns ? el("span", { class: "muted" }, ` in ${r.agent_turns} model call${r.agent_turns === 1 ? "" : "s"}`) : null,
       r.fallback_used ? el("div", { class: "fallback" }, "The rules stepped in: ", r.fallback_reason) : null,
       r.skipped.length ? el("details", { class: "skipped" },
-        el("summary", {}, `The agent skipped ${r.skipped.length}: not stored, a later run looks again`),
+        el("summary", {}, `The agent dismissed ${r.skipped.length}: kept under Dismissed, where you can still approve`),
         el("ul", {}, r.skipped.map((k) => el("li", {}, el("button", { class: "linkish", type: "button",
           onclick: () => this.onOpen(k.neo_reference_id) }, k.name), " ", el("span", { class: "muted" }, k.reason))))) : null);
   }
@@ -239,7 +254,8 @@ export class ProposalsPanel {
       "aria-label": "Alert threshold in lunar distances", "aria-describedby": "aerr-alert_threshold_ld" });
     thresholdOn.addEventListener("change", () => { thresholdNum.disabled = !thresholdOn.checked; });
     const note = el("textarea", { "aria-describedby": "aerr-note" });
-    note.value = p.reason.slice(0, 500);
+    const overrule = p.status === "dismissed";  // the reason is why the agent skipped it: not a note to keep
+    note.value = overrule ? "" : p.reason.slice(0, 500);
     const counter = el("div", { class: "counter" }, `${note.value.length} / 500`);
     note.addEventListener("input", () => {
       counter.textContent = `${note.value.length} / 500`;
@@ -263,12 +279,13 @@ export class ProposalsPanel {
       field("priority", el("span", {}, "Priority", byAgent), el("div", { class: "segmented", role: "radiogroup", "aria-describedby": "aerr-priority" },
         PRIORITIES.map((v) => el("label", {}, el("input", { type: "radio", name: "a-priority", value: v, checked: v === suggested }), v)))),
       field("alert_threshold_ld", "Flag passes closer than (lunar distances)", el("div", { class: "threshold compact" }, thresholdOn, thresholdNum)),
-      field("note", "Note (starts as the analyst's reason)", note, counter),
+      field("note", overrule ? "Note (why you are watching it)" : "Note (starts as the analyst's reason)", note, counter),
       field("tags", "Tags (lower-case, up to 5)", this.tagBox),
       this.banner,
       el("div", { class: "actions" }, el("span", { class: "muted" }, "Nothing is watched until you approve."),
         el("div", {}, el("button", { class: ["btn", "ghost"], type: "button", onclick: () => this.dialog.close() }, "Cancel"), " ", this.submitBtn)));
-    clear(this.dialog, el("h2", { id: "approve-dialog-title" }, "Approve proposal"), form);
+    clear(this.dialog, el("h2", { id: "approve-dialog-title" }, overrule ? "Approve anyway (overrule the agent)" : "Approve proposal"),
+      overrule ? el("p", { class: "muted" }, "The agent dismissed it: ", p.reason) : null, form);
     this.dialog.showModal();
     this.dialog.querySelector("input[name=a-priority]:checked")?.focus();
   }

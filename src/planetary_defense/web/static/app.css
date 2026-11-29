@@ -423,6 +423,8 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .prop-card.status-pending::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px; border-radius: 3px;
                                     background: linear-gradient(180deg, var(--gold), var(--accent)); box-shadow: 0 0 12px rgba(243, 196, 107, 0.5); }
 .prop-card.status-rejected { opacity: 0.72; }
+.prop-card.status-dismissed { border-style: dashed; }
+.prop-card.status-dismissed .prop-reason::before { content: "Dismissed: "; color: var(--watch); font-weight: 600; }
 .prop-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .prop-name { all: unset; cursor: pointer; font-weight: 600; font-size: 1.02rem; line-height: 1.25; }
 .prop-name:hover { color: var(--gold); }

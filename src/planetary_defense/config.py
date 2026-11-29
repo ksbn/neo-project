@@ -118,6 +118,10 @@ class Settings:
         """Whether the daily job writes a briefing after each run (BRIEFING_ENABLED, default false)."""
         return (self.env.get("BRIEFING_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
 
+    def analyst_enabled(self) -> bool:
+        """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""
+        return (self.env.get("ANALYST_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
+
     def briefing_dir(self) -> Path:
         """Where briefings are written (BRIEFING_DIR, default ./briefings)."""
         return Path((self.env.get("BRIEFING_DIR") or "briefings").strip()).expanduser()

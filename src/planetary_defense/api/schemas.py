@@ -321,7 +321,7 @@ class TrajectoryOut(_Out):
 # Watchlist proposals (ADR 0004)
 # --------------------------------------------------------------------------- #
 
-ProposalStatusName = Literal["pending", "approved", "rejected"]
+ProposalStatusName = Literal["pending", "approved", "rejected", "dismissed"]
 ProviderName = Literal["openrouter", "gemini", "groq", "ollama"]
 TriggerName = Literal["close_pass", "hazardous_close_pass", "fast_close_pass", "large_object"]
 
