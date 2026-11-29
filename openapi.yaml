@@ -292,9 +292,16 @@ paths:
         Selects candidates with deterministic rules (a close pass, a potentially hazardous object
         passing close, a fast close pass, or a large object inside 50 LD; recorded passes of the last
         30 days and predicted passes within `horizon_days`), skips objects already watched or already
-        proposed for the same pass, and writes one `pending` proposal per object. A free LLM provider,
-        when configured, only writes the reasons; if it is not configured, rate-limited, times out or
-        answers outside the schema, deterministic reasons are used and `fallback_used` says why.
+        proposed for the same pass, and writes one `pending` proposal per object.
+
+        When a free LLM provider is configured and `use_llm` is true, an **investigation agent** (ADR 0005)
+        looks into each shortlisted candidate with read-only tools (the object's details, its predicted
+        passes, the operator's past decisions) and either proposes it, with a reason, evidence, a
+        suggested priority and alert threshold, or skips it with a reason (listed in `skipped`, not
+        stored). The agent can only act on the shortlist and can only create `pending` proposals. Its
+        steps are kept in each proposal's `trace`. If the provider is not configured, rate-limited, times
+        out, answers outside the schema or runs out of its step budget, the candidates it did not decide
+        get deterministic proposals and `fallback_used` says why.
 
         Safe to retry: an object has at most one pending proposal, and a pass that was already
         proposed (pending, approved or rejected) is never proposed again. Nothing is added to the
@@ -1052,10 +1059,44 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/ProposalTrigger'
+    ProposalSource:
+      type: string
+      enum: [agent, llm, rules]
+      description: |
+        Who decided and explained the proposal. `agent`: the investigation agent (ADR 0005) proposed it after
+        looking into it with read-only tools. `llm`: an LLM only wrote the reason (proposals made before ADR
+        0005). `rules`: the deterministic rules did both. The shortlist itself always comes from the rules.
+    AgentStep:
+      type: object
+      required: [tool, arguments, result]
+      additionalProperties: false
+      properties:
+        tool:
+          type: string
+          enum: [get_object, upcoming_passes, past_decisions, propose, skip]
+        arguments:
+          type: object
+          description: The arguments the agent called the tool with.
+        result:
+          type: string
+          maxLength: 500
+          description: A short summary of what the tool returned, or the validation error the agent got.
+    SkippedCandidate:
+      type: object
+      required: [neo_reference_id, name, reason]
+      properties:
+        neo_reference_id:
+          $ref: '#/components/schemas/NeoReferenceId'
+        name:
+          type: string
+        reason:
+          type: string
+          description: Why the agent decided it is not worth watching.
     WatchlistProposal:
       type: object
       required: [id, neo_reference_id, name, status, reason, metrics_snapshot, source, provider, model,
-                 created_at, updated_at, decided_at, watchlist_entry_id]
+                 suggested_priority, suggested_alert_threshold_ld, trace, created_at, updated_at, decided_at,
+                 watchlist_entry_id]
       properties:
         id:
           type: string
@@ -1072,16 +1113,30 @@ components:
         metrics_snapshot:
           $ref: '#/components/schemas/ProposalMetrics'
         source:
-          type: string
-          enum: [llm, rules]
-          description: Who wrote the reason; the selection itself is always made by the rules.
+          $ref: '#/components/schemas/ProposalSource'
         provider:
           type: [string, 'null']
           enum: [openrouter, gemini, groq, ollama, null]
-          description: The LLM provider that wrote the reason; `null` for `rules`.
+          description: The LLM provider behind `agent` or `llm`; `null` for `rules`.
         model:
           type: [string, 'null']
-          description: The LLM model that wrote the reason; `null` for `rules`.
+          description: The LLM model behind `agent` or `llm`; `null` for `rules`.
+        suggested_priority:
+          description: The agent's suggested priority for the watchlist entry; `null` unless `source` is `agent`.
+          oneOf:
+            - $ref: '#/components/schemas/Priority'
+            - type: 'null'
+        suggested_alert_threshold_ld:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 100
+          description: The agent's suggested alert threshold in lunar distances; `null` when it suggests none.
+        trace:
+          type: array
+          description: What the agent looked at before proposing, in order; empty unless `source` is `agent`.
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/AgentStep'
         created_at:
           type: string
           format: date-time
@@ -1126,11 +1181,11 @@ components:
         use_llm:
           type: boolean
           default: true
-          description: Let the configured LLM provider write the reasons; `false` uses the rules directly.
+          description: Run the investigation agent on the configured LLM provider; `false` uses the rules directly.
     AnalysisResult:
       type: object
       required: [candidates, created, updated, unchanged, source, provider, model, fallback_used, fallback_reason,
-                 proposals]
+                 agent_turns, skipped, proposals]
       properties:
         candidates:
           type: integer
@@ -1148,9 +1203,7 @@ components:
           minimum: 0
           description: Candidates already proposed for the same pass (pending, approved or rejected).
         source:
-          type: string
-          enum: [llm, rules]
-          description: Who wrote the reasons of the proposals in this response.
+          $ref: '#/components/schemas/ProposalSource'
         provider:
           type: [string, 'null']
           enum: [openrouter, gemini, groq, ollama, null]
@@ -1158,10 +1211,20 @@ components:
           type: [string, 'null']
         fallback_used:
           type: boolean
-          description: '`true` when an LLM was asked for but the rules wrote the reasons instead.'
+          description: '`true` when the agent was asked for but the rules decided some or all candidates.'
         fallback_reason:
           type: [string, 'null']
           description: Why the fallback was used, e.g. "no LLM provider is configured" or "groq rate-limited".
+        agent_turns:
+          type: integer
+          minimum: 0
+          description: How many times the agent called the model in this run; 0 without the agent.
+        skipped:
+          type: array
+          description: Candidates the agent looked into and decided not to propose. Not stored, so a later run
+            looks at them again.
+          items:
+            $ref: '#/components/schemas/SkippedCandidate'
         proposals:
           type: array
           description: The proposals created or updated by this run.
