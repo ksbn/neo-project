@@ -22,11 +22,42 @@ const TABS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Re
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
+const TOOL_LABELS = {
+  get_object: "Read the object", upcoming_passes: "Checked predicted passes", past_decisions: "Read your past decisions",
+  propose: "Proposed", skip: "Skipped",
+};
+
 function sourceBadge(p) {
-  return p.source === "llm"
-    ? el("span", { class: "src src-llm", title: `Reason written by ${p.provider} (${p.model}); the rules chose the object` },
-      "✦ ", p.provider)
-    : el("span", { class: "src src-rules", title: "Reason written by the deterministic rules" }, "rules");
+  if (p.source === "agent") {
+    return el("span", { class: "src src-agent", title: `Investigated and proposed by the agent on ${p.provider} (${p.model}); the rules made the shortlist` },
+      "✦ agent · ", p.provider);
+  }
+  if (p.source === "llm") {
+    return el("span", { class: "src src-llm", title: `Reason written by ${p.provider} (${p.model}); the rules chose the object` },
+      "✦ ", p.provider);
+  }
+  return el("span", { class: "src src-rules", title: "Chosen and explained by the deterministic rules" }, "rules");
+}
+
+function suggestion(p) {
+  if (!p.suggested_priority) return null;
+  return el("div", { class: "suggests" }, el("span", { class: "muted" }, "Agent suggests "),
+    el("span", { class: `prio prio-${p.suggested_priority}` }, p.suggested_priority),
+    p.suggested_alert_threshold_ld !== null ? el("span", { class: "muted" }, ` · alert ≤ ${p.suggested_alert_threshold_ld} LD`) : null);
+}
+
+/** The agent's steps, oldest first: what it read, and what it decided with which evidence. */
+function traceView(p) {
+  if (!p.trace.length) return null;
+  const steps = p.trace.map((s) => {
+    const evidence = s.tool === "propose" && Array.isArray(s.arguments.evidence) ? s.arguments.evidence : [];
+    const args = s.tool === "upcoming_passes" && s.arguments.years ? ` (${s.arguments.years} y)` : "";
+    return el("li", { class: ["step", `step-${s.tool}`, s.result.startsWith("error:") ? "step-error" : null] },
+      el("b", {}, (TOOL_LABELS[s.tool] ?? s.tool) + args), " ", el("span", { class: "muted" }, s.result),
+      evidence.length ? el("ul", { class: "evidence" }, evidence.map((e) => el("li", {}, e))) : null);
+  });
+  return el("details", { class: "trace" }, el("summary", {}, `How it decided · ${p.trace.length} step${p.trace.length === 1 ? "" : "s"}`),
+    el("ol", {}, steps));
 }
 
 export class ProposalsPanel {
@@ -110,6 +141,8 @@ export class ProposalsPanel {
         el("div", {}, el("dt", {}, "Size"), el("dd", {}, metres(m.estimated_diameter_max_m))),
         el("div", {}, el("dt", {}, verb), el("dd", { title: m.approach_date }, relativeDays(m.approach_date)))),
       el("p", { class: "prop-reason" }, p.reason),
+      suggestion(p),
+      traceView(p),
       el("footer", {}, el("span", { class: "muted" }, this.stamp(p)), actions),
       error);
     this.drawActions(p, actions, error);
@@ -141,7 +174,8 @@ export class ProposalsPanel {
     btn.disabled = true;
     btn.textContent = "Analyzing…";
     clear(this.result, el("div", { class: ["banner", "info"] }, this.useLlm.checked
-      ? "Scanning passes; the LLM provider, if configured, is writing the reasons…" : "Scanning passes…"));
+      ? "The rules are shortlisting passes; the agent, if a provider is configured, is investigating each one…"
+      : "The rules are shortlisting passes…"));
     try {
       const { data } = await api.analyze({ use_llm: this.useLlm.checked });
       clear(this.result, this.summary(data));
@@ -159,13 +193,19 @@ export class ProposalsPanel {
   summary(r) {
     const found = r.created + r.updated
       ? `${r.created} new, ${r.updated} updated` : "nothing new";
-    const who = r.source === "llm" ? el("span", { class: ["src", "src-llm"] }, "✦ ", r.provider, " · ", r.model)
+    const who = r.source === "agent"
+      ? el("span", { class: ["src", "src-agent"], title: r.model }, "✦ agent · ", r.provider)
       : el("span", { class: ["src", "src-rules"] }, "rules");
     return el("div", { class: ["banner", r.fallback_used ? "warn" : "ok"] },
       el("b", {}, `${r.candidates} candidate${r.candidates === 1 ? "" : "s"}: ${found}`),
       r.unchanged ? el("span", { class: "muted" }, ` · ${r.unchanged} already proposed`) : null,
-      el("span", { class: "muted" }, " · reasons by "), who,
-      r.fallback_used ? el("div", { class: "fallback" }, "Fell back to rule-based reasons: ", r.fallback_reason) : null);
+      el("span", { class: "muted" }, " · decided by "), who,
+      r.agent_turns ? el("span", { class: "muted" }, ` in ${r.agent_turns} model call${r.agent_turns === 1 ? "" : "s"}`) : null,
+      r.fallback_used ? el("div", { class: "fallback" }, "The rules stepped in: ", r.fallback_reason) : null,
+      r.skipped.length ? el("details", { class: "skipped" },
+        el("summary", {}, `The agent skipped ${r.skipped.length}: not stored, a later run looks again`),
+        el("ul", {}, r.skipped.map((k) => el("li", {}, el("button", { class: "linkish", type: "button",
+          onclick: () => this.onOpen(k.neo_reference_id) }, k.name), " ", el("span", { class: "muted" }, k.reason))))) : null);
   }
 
   // ------------------------------------------------------------------ rejection
@@ -193,8 +233,9 @@ export class ProposalsPanel {
     this.tags = [];
     const field = (key, label, control, extra) => el("div", { class: "field", dataset: { field: key } },
       el("div", { class: "label" }, label), control, extra, el("p", { class: "field-error", id: `aerr-${key}`, hidden: true }));
-    const thresholdOn = el("input", { type: "checkbox", "aria-label": "Set an alert threshold" });
-    const thresholdNum = el("input", { type: "number", step: "any", value: 10, disabled: true,
+    const suggestedLd = p.suggested_alert_threshold_ld;
+    const thresholdOn = el("input", { type: "checkbox", checked: suggestedLd !== null, "aria-label": "Set an alert threshold" });
+    const thresholdNum = el("input", { type: "number", step: "any", value: suggestedLd ?? 10, disabled: suggestedLd === null,
       "aria-label": "Alert threshold in lunar distances", "aria-describedby": "aerr-alert_threshold_ld" });
     thresholdOn.addEventListener("change", () => { thresholdNum.disabled = !thresholdOn.checked; });
     const note = el("textarea", { "aria-describedby": "aerr-note" });
@@ -214,11 +255,12 @@ export class ProposalsPanel {
     this.inputs = { thresholdOn, thresholdNum, note };
     this.banner = el("div", { role: "alert" });
     this.submitBtn = el("button", { class: ["btn", "primary"], type: "submit" }, "★ Approve and watch");
-    const suggested = p.metrics_snapshot.alert_level === "critical" ? "critical"
-      : p.metrics_snapshot.triggers.includes("close_pass") ? "high" : "medium";
+    const suggested = p.suggested_priority ?? (p.metrics_snapshot.alert_level === "critical" ? "critical"
+      : p.metrics_snapshot.triggers.includes("close_pass") ? "high" : "medium");
+    const byAgent = p.suggested_priority ? el("span", { class: "muted" }, " · suggested by the agent") : null;
     const form = el("form", { class: "form", novalidate: true, onsubmit: (e) => { e.preventDefault(); this.approve(); } },
       el("div", { class: "approve-for" }, el("b", {}, p.name), " ", sourceBadge(p)),
-      field("priority", "Priority", el("div", { class: "segmented", role: "radiogroup", "aria-describedby": "aerr-priority" },
+      field("priority", el("span", {}, "Priority", byAgent), el("div", { class: "segmented", role: "radiogroup", "aria-describedby": "aerr-priority" },
         PRIORITIES.map((v) => el("label", {}, el("input", { type: "radio", name: "a-priority", value: v, checked: v === suggested }), v)))),
       field("alert_threshold_ld", "Flag passes closer than (lunar distances)", el("div", { class: "threshold compact" }, thresholdOn, thresholdNum)),
       field("note", "Note (starts as the analyst's reason)", note, counter),

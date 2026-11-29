@@ -361,6 +361,21 @@ class ProposalMetricsOut(_Out):
     triggers: Annotated[list[TriggerName], Field(min_length=1)]
 
 
+SourceName = Literal["agent", "llm", "rules"]
+
+
+class AgentStepOut(_Out):
+    tool: Literal["get_object", "upcoming_passes", "past_decisions", "propose", "skip"]
+    arguments: dict
+    result: Annotated[str, Field(max_length=500)]
+
+
+class SkippedOut(_Out):
+    neo_reference_id: str
+    name: str
+    reason: str
+
+
 class WatchlistProposalOut(_Out):
     id: str
     neo_reference_id: str
@@ -368,9 +383,12 @@ class WatchlistProposalOut(_Out):
     status: ProposalStatusName
     reason: str
     metrics_snapshot: ProposalMetricsOut
-    source: Literal["llm", "rules"]
+    source: SourceName
     provider: ProviderName | None
     model: str | None
+    suggested_priority: PriorityName | None
+    suggested_alert_threshold_ld: float | None
+    trace: Annotated[list[AgentStepOut], Field(max_length=40)]
     created_at: datetime
     updated_at: datetime
     decided_at: datetime | None
@@ -380,7 +398,10 @@ class WatchlistProposalOut(_Out):
     def of(cls, p: WatchlistProposal) -> WatchlistProposalOut:
         return cls(id=p.id, neo_reference_id=p.neo_reference_id, name=p.name, status=p.status.value,
                    reason=p.reason, metrics_snapshot=ProposalMetricsOut.model_validate(p.metrics), source=p.source,
-                   provider=p.provider, model=p.model, created_at=p.created_at.astimezone(UTC),
+                   provider=p.provider, model=p.model, suggested_priority=p.suggested_priority,
+                   suggested_alert_threshold_ld=p.suggested_alert_threshold_ld,
+                   trace=[AgentStepOut.model_validate(step) for step in p.trace[:40]],
+                   created_at=p.created_at.astimezone(UTC),
                    updated_at=p.updated_at.astimezone(UTC),
                    decided_at=p.decided_at.astimezone(UTC) if p.decided_at else None,
                    watchlist_entry_id=p.watchlist_entry_id)
@@ -396,11 +417,13 @@ class AnalysisResultOut(_Out):
     created: int
     updated: int
     unchanged: int
-    source: Literal["llm", "rules"]
+    source: SourceName
     provider: ProviderName | None
     model: str | None
     fallback_used: bool
     fallback_reason: str | None
+    agent_turns: int
+    skipped: list[SkippedOut]
     proposals: list[WatchlistProposalOut]
 
 

@@ -203,7 +203,8 @@ curl localhost:8010/api/v1/watchlist
 The analyst **proposes**; only `approve` adds to the watchlist ([ADR 0004](docs/adr/0004-watchlist-analyst-proposals.md)).
 
 In the dashboard (http://localhost:8010, press `p`): the **✦ Watchlist Analyst** panel lists proposals as
-cards (Pending / Approved / Rejected) with their triggers, numbers, reason and who wrote it (LLM or rules).
+cards (Pending / Approved / Rejected) with their triggers, numbers, reason, who decided (agent or rules), the
+agent's suggested priority and threshold, and **How it decided** (the agent's steps and evidence).
 **✦ Analyze** runs the analysis and says when it fell back to the rules; **★ Approve…** opens a short form
 (priority, threshold, note prefilled with the reason, tags) and retries safely with one Idempotency-Key;
 **Reject** asks for confirmation on the card.
@@ -211,11 +212,14 @@ cards (Pending / Approved / Rejected) with their triggers, numbers, reason and w
 1. **The rules choose** (`domain/proposals.py`): a pass ≤ 5 LD, a potentially hazardous object ≤ 20 LD, a
    pass ≥ 30 km/s ≤ 20 LD, or an object ≥ 1 km ≤ 50 LD; recorded passes of the last 30 days and predicted
    passes within `horizon_days`. One proposal per object (its strongest pass); watched objects are skipped.
-2. **A free LLM writes the reasons** (optional; `infrastructure/llm.py`): OpenRouter, Gemini, Groq or a
-   local Ollama, configured in `.env` (see `.env.example`). The answer must match a strict JSON schema;
-   objects the model invents are ignored. Timeouts and bounded retries with backoff (honouring
-   `Retry-After`). **Any failure falls back to rule-based reasons**, and the response says so
-   (`source`, `fallback_used`, `fallback_reason`). No Claude Code, no Claude subscription.
+2. **An agent investigates and decides** (optional; [ADR 0005](docs/adr/0005-watchlist-analyst-investigation-agent.md),
+   `application/analyst_agent.py`): on a free provider (Groq, OpenRouter, Gemini or a local Ollama; see
+   `.env.example`, e.g. `GROQ_MODEL=openai/gpt-oss-120b`) it is briefed on each shortlisted object (size,
+   orbit and MOID, predicted passes, your past approvals and rejections), can look further with read-only
+   tools, and **proposes** it (reason, evidence, suggested priority and alert threshold) or **skips** it.
+   The code validates every call; it can't add objects, approve or touch the watchlist. Bounded to 6 model
+   turns and 40 tool calls; a typical run is one call. **Any failure falls back to the rules**, and the
+   response says so (`source`, `fallback_used`, `fallback_reason`). No Claude Code, no Claude subscription.
 3. **Safe to retry:** a pass already proposed (pending, approved or rejected) is never proposed again, an
    object has at most one pending proposal (a stronger new pass refreshes it), and the database enforces
    both. Approving twice returns the same entry (`200`); an `Idempotency-Key` retry replays the `201`;

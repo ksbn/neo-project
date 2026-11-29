@@ -1,16 +1,15 @@
-"""Watchlist Analyst over REST (ADR 0004): proposals only, human approval, safe retries, LLM fallback.
+"""Watchlist Analyst over REST (ADR 0004): proposals only, human approval, safe retries.
 
-Every response is validated against openapi.yaml by :class:`ContractClient`. The LLM is a fake: no
-network, no provider account, no Claude.
+Every response is validated against openapi.yaml by :class:`ContractClient`. The agent and its fallback
+(ADR 0005) are tested in test_analyst_agent.py.
 """
 
 from __future__ import annotations
 
-import json
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -18,8 +17,6 @@ from fastapi.testclient import TestClient
 
 from planetary_defense.api.app import create_app
 from planetary_defense.api.errors import RateLimiter
-from planetary_defense.domain.errors import LlmUnavailable
-from planetary_defense.domain.proposals import Provider
 from planetary_defense.domain.units import LUNAR_DISTANCE_KM
 from planetary_defense.infrastructure.db import connect
 
@@ -31,36 +28,6 @@ LIST = "/watchlist-proposals"
 APPROVE = "/watchlist-proposals/{proposal_id}/approve"
 REJECT = "/watchlist-proposals/{proposal_id}/reject"
 RULES_ONLY = {"use_llm": False}
-
-
-class FakeLlm:
-    """Satisfies LlmClient. ``answer`` is the reply text, or a callable given the candidates' IDs."""
-
-    provider: Provider = "groq"
-    model: str = "llama-3.1-8b-instant"
-
-    def __init__(self, answer: str | Callable[[list[str]], str] | Exception) -> None:
-        self.answer = answer
-        self.calls: list[tuple[str, str]] = []
-
-    def complete_json(self, system: str, user: str) -> str:
-        self.calls.append((system, user))
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        if callable(self.answer):
-            return self.answer([c["neo_reference_id"] for c in json.loads(user)["candidates"]])
-        return self.answer
-
-
-def llm_reasons(ids: list[str]) -> str:
-    return json.dumps({"proposals": [{"neo_reference_id": i, "reason": f"LLM: object {i} merits a closer look."}
-                                     for i in ids]})
-
-
-def client_for(conn: psycopg.Connection, llm: FakeLlm | None = None) -> ContractClient:
-    app = create_app(lambda: nullcontext(conn), today=lambda: TODAY, llm=llm,
-                     read_limiter=RateLimiter(10_000, 1_000), write_limiter=RateLimiter(10_000, 1_000))
-    return ContractClient(TestClient(app, raise_server_exceptions=False))
 
 
 def count(conn: psycopg.Connection, table: str, where: str = "TRUE") -> int:
@@ -158,63 +125,6 @@ def test_a_decided_object_gets_a_new_proposal_only_for_a_new_pass(api, seeded):
     again = api.post(ANALYZE, json=RULES_ONLY).json()
     assert [p["neo_reference_id"] for p in again["proposals"]] == [ZOOZVE] and again["created"] == 1
     assert count(seeded, "watchlist_proposals", f"neo_reference_id = '{ZOOZVE}'") == 2  # history kept
-
-
-# --------------------------------------------------------------------------- the LLM and its fallback
-
-
-def test_the_llm_writes_the_reasons_but_the_rules_choose_the_objects(seeded):
-    llm = FakeLlm(llm_reasons)
-    body = client_for(seeded, llm).post(ANALYZE, json={}).json()
-    assert (body["source"], body["provider"], body["model"], body["fallback_used"]) == (
-        "llm", "groq", "llama-3.1-8b-instant", False)
-    assert {p["reason"] for p in body["proposals"]} == {f"LLM: object {i} merits a closer look."
-                                                         for i in (NEAR, ZOOZVE, KF54)}
-    assert {(p["source"], p["provider"]) for p in body["proposals"]} == {("llm", "groq")}
-    (system, user), = llm.calls
-    assert "JSON only" in system
-    sent = json.loads(user)["candidates"]
-    assert [c["neo_reference_id"] for c in sent] == [NEAR, ZOOZVE, KF54]
-    assert sent[0]["miss_distance_ld"] == pytest.approx(0.8, abs=1e-3) and sent[0]["triggers"] == ["close_pass"]
-
-
-def test_use_llm_false_skips_the_provider(seeded):
-    llm = FakeLlm(llm_reasons)
-    body = client_for(seeded, llm).post(ANALYZE, json=RULES_ONLY).json()
-    assert body["source"] == "rules" and not body["fallback_used"] and llm.calls == []
-
-
-@pytest.mark.parametrize(("answer", "reason"), [
-    (LlmUnavailable("groq rate-limited"), "groq rate-limited"),
-    (LlmUnavailable("groq timed out after 30 s"), "groq timed out after 30 s"),
-    ("Here are some thoughts about asteroids!", "the LLM's answer did not match the required JSON schema"),
-    ('{"proposals": [{"neo_reference_id": "1", "reason": "short"}]}',
-     "the LLM's answer did not match the required JSON schema"),
-    (json.dumps({"proposals": [{"neo_reference_id": "4242", "reason": "An object the model invented itself."}]}),
-     "groq returned no usable reasons"),
-])
-def test_any_llm_failure_falls_back_to_the_rules(seeded, answer, reason):
-    body = client_for(seeded, FakeLlm(answer)).post(ANALYZE, json={}).json()
-    assert body["created"] == 3
-    assert (body["source"], body["provider"], body["model"]) == ("rules", None, None)
-    assert (body["fallback_used"], body["fallback_reason"]) == (True, reason)
-    assert {p["source"] for p in body["proposals"]} == {"rules"}
-    assert "4242" not in {p["neo_reference_id"] for p in body["proposals"]}
-
-
-def test_candidates_the_llm_skipped_get_rule_reasons(seeded):
-    body = client_for(seeded, FakeLlm(lambda ids: llm_reasons(ids[:1]))).post(ANALYZE, json={}).json()
-    assert body["source"] == "llm" and body["fallback_used"]
-    assert body["fallback_reason"] == "groq skipped 2 candidate(s); the rules wrote those reasons"
-    assert [p["source"] for p in body["proposals"]] == ["llm", "rules", "rules"]
-
-
-def test_the_llm_is_not_called_when_nothing_is_new(seeded):
-    llm = FakeLlm(llm_reasons)
-    api = client_for(seeded, llm)
-    api.post(ANALYZE, json={})
-    api.post(ANALYZE, json={})
-    assert len(llm.calls) == 1
 
 
 # --------------------------------------------------------------------------- listing

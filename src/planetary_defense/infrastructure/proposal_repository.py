@@ -44,7 +44,7 @@ from planetary_defense.infrastructure.repository import _storage_error
 # that existed before the approval is reported too.
 _COLUMNS: Final = """
     p.id::text, p.neo_reference_id, a.name, p.status, p.reason, p.metrics_snapshot, p.source, p.provider,
-    p.model, p.created_at, p.updated_at, p.decided_at,
+    p.model, p.suggested_priority, p.suggested_alert_threshold_ld, p.trace, p.created_at, p.updated_at, p.decided_at,
     CASE WHEN p.status = 'approved' THEN w.id::text END
 """
 _FROM: Final = """
@@ -55,9 +55,16 @@ _FROM: Final = """
 
 
 def _proposal(r: Sequence[Any]) -> WatchlistProposal:
-    (pid, ref, name, status, reason, metrics, source, provider, model, created, updated, decided, entry_id) = r
+    (pid, ref, name, status, reason, metrics, source, provider, model, priority, threshold, trace, created, updated,
+     decided, entry_id) = r
     return WatchlistProposal(pid, ref, name, ProposalStatus(status), reason, metrics, source, provider, model,
-                             created, updated, decided, entry_id)
+                             priority, threshold, list(trace or []), created, updated, decided, entry_id)
+
+
+def _reason_values(reason: Reason) -> tuple[Any, ...]:
+    """The columns a Reason fills: reason, source, provider, model, suggestions, trace."""
+    return (reason.text, reason.source, reason.provider, reason.model, reason.suggested_priority,
+            reason.suggested_alert_threshold_ld, Jsonb([step.to_json() for step in reason.trace]))
 
 
 class ProposalRepository:
@@ -92,28 +99,28 @@ class ProposalRepository:
 
     def create(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
         query = """
-            INSERT INTO watchlist_proposals (neo_reference_id, basis_date, reason, metrics_snapshot, source,
-                                             provider, model)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO watchlist_proposals (neo_reference_id, basis_date, metrics_snapshot, reason, source,
+                                             provider, model, suggested_priority, suggested_alert_threshold_ld, trace)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             RETURNING id::text
         """
-        return self._write(query, (candidate.neo_reference_id, candidate.approach_date, reason.text,
-                                   Jsonb(candidate.metrics()), reason.source, reason.provider, reason.model))
+        return self._write(query, (candidate.neo_reference_id, candidate.approach_date, Jsonb(candidate.metrics()),
+                                   *_reason_values(reason)))
 
     def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
         query = """
             UPDATE watchlist_proposals
-            SET basis_date = %s, reason = %s, metrics_snapshot = %s, source = %s, provider = %s, model = %s,
-                updated_at = clock_timestamp()
+            SET basis_date = %s, metrics_snapshot = %s, reason = %s, source = %s, provider = %s, model = %s,
+                suggested_priority = %s, suggested_alert_threshold_ld = %s, trace = %s, updated_at = clock_timestamp()
             WHERE neo_reference_id = %s AND status = 'pending'
               AND NOT EXISTS (SELECT 1 FROM watchlist_proposals q
                               WHERE q.neo_reference_id = %s AND q.basis_date = %s)
             RETURNING id::text
         """
         ref = candidate.neo_reference_id
-        return self._write(query, (candidate.approach_date, reason.text, Jsonb(candidate.metrics()), reason.source,
-                                   reason.provider, reason.model, ref, ref, candidate.approach_date))
+        return self._write(query, (candidate.approach_date, Jsonb(candidate.metrics()), *_reason_values(reason),
+                                   ref, ref, candidate.approach_date))
 
     def _write(self, query: str, params: Sequence[Any]) -> WatchlistProposal | None:
         try:
