@@ -8,6 +8,7 @@ import { ApproachMap } from "./chart.js";
 import { DetailDrawer } from "./detail.js";
 import { $, $$, LOCALE, SEVERITIES, badge, clear, debounce, el, ld, metres, na, relativeDays, svg, timeAgo } from "./dom.js";
 import { WatchForm } from "./form.js";
+import { ProposalsPanel } from "./proposals.js";
 import { Viewport } from "./viewport.js";
 
 const PAGE = 25;
@@ -404,9 +405,10 @@ function onKey(e) {
     Enter: () => item && drawer.open(item.neo_reference_id),
     w: () => (drawer.isOpen ? null : item ? form.open({ neoId: item.neo_reference_id, name: item.name }) : form.open()),
     x: () => toggleCompare(item),
-    v: () => { if (item) { viewport.track(item.neo_reference_id); $(".stage").scrollIntoView({ behavior: "smooth" }); } },
+    v: () => { if (item) { viewport.track(item.neo_reference_id); $(".hero").scrollIntoView({ behavior: "smooth" }); } },
     "[": () => goPage(-1), "]": () => goPage(1),
     "?": () => $("#help-dialog").showModal(),
+    p: () => $("#analyst").scrollIntoView({ behavior: "smooth", block: "start" }),
     0: () => setFilters({}, { replace: true }),
   };
   const preset = PRESETS.find((p) => p.key === e.key);
@@ -423,7 +425,7 @@ const chart = new ApproachMap($("#chart"), {
 });
 const drawer = new DetailDrawer($("#drawer"), $("#scrim"), {
   onWatch: (d) => form.open({ neoId: d.neo_reference_id, name: d.name }),
-  onView: (id) => { drawer.close(); viewport.track(id); $(".stage").scrollIntoView({ behavior: "smooth" }); },
+  onView: (id) => { drawer.close(); viewport.track(id); $(".hero").scrollIntoView({ behavior: "smooth" }); },
 });
 const viewport = new Viewport({
   frame: $("#vp-frame"), title: $("#vp-title"), telemetry: $("#telemetry"), passGroup: $("#vp-pass"),
@@ -434,6 +436,13 @@ const form = new WatchForm($("#watch-dialog"), {
   toast,
   onCreated: (entry) => { loadWatchlist(); loadSummary(); loadObjects(); drawer.refresh(); viewport.forget(entry.neo_reference_id); },
   onOpenObject: (id) => drawer.open(id),
+});
+
+const proposals = new ProposalsPanel({
+  root: $("#analyst"), dialog: $("#approve-dialog"), toast,
+  onApproved: (entry) => { loadWatchlist(); loadSummary(); loadObjects(); drawer.refresh(); viewport.forget(entry.neo_reference_id); },
+  onOpen: (id) => drawer.open(id),
+  onView: (id) => { viewport.track(id); $(".hero").scrollIntoView({ behavior: "smooth" }); },
 });
 
 function tick() { $("#clock").textContent = `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`; }
@@ -458,4 +467,5 @@ setInterval(tick, 30_000);
 loadSummary();
 loadObjects();
 loadWatchlist();
+proposals.load();
 setInterval(() => { if (!document.hidden) loadSummary(); }, SUMMARY_REFRESH_MS);

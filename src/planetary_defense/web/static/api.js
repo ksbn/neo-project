@@ -54,4 +54,10 @@ export const api = {
   watchlist: (params, opts) => request("/watchlist", { ...opts, params }),
   watch: (body, idempotencyKey, opts) =>
     request("/watchlist", { ...opts, method: "POST", body, headers: { "Idempotency-Key": idempotencyKey } }),
+  // Watchlist Analyst (ADR 0004): it proposes; only approve adds to the watchlist.
+  proposals: (params, opts) => request("/watchlist-proposals", { ...opts, params }),
+  analyze: (body, opts) => request("/watchlist-proposals/analyze", { ...opts, method: "POST", body }),
+  approve: (id, body, idempotencyKey, opts) =>
+    request(`/watchlist-proposals/${encodeURIComponent(id)}/approve`, { ...opts, method: "POST", body, headers: { "Idempotency-Key": idempotencyKey } }),
+  reject: (id, opts) => request(`/watchlist-proposals/${encodeURIComponent(id)}/reject`, { ...opts, method: "POST" }),
 };

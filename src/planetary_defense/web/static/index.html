@@ -52,6 +52,25 @@
       <p class="vp-hint">Click a row, a dot or a watchlist entry to track it · <kbd>v</kbd> tracks the selected row · drag to rotate, scroll to zoom</p>
     </section>
 
+    <section id="analyst" class="panel analyst" aria-labelledby="analyst-title">
+      <div class="panel-head analyst-head">
+        <div>
+          <h2 id="analyst-title">✦ Watchlist Analyst</h2>
+          <span id="proposals-count" class="muted" aria-live="polite"></span>
+        </div>
+        <div class="analyst-controls">
+          <div id="proposal-tabs" class="segmented" role="radiogroup" aria-label="Proposal status"></div>
+          <label class="switch" title="Let the configured free LLM provider write the reasons; the rules always choose the objects">
+            <input id="use-llm" type="checkbox" checked><span class="track" aria-hidden="true"></span>LLM reasons
+          </label>
+          <button id="analyze" class="btn primary" type="button" title="Scan recent and predicted passes ( p )">✦ Analyze</button>
+        </div>
+      </div>
+      <p class="analyst-hint muted">The analyst only <b>proposes</b> objects to watch; nothing reaches the watchlist until you approve it.</p>
+      <div id="analysis-result" aria-live="polite"></div>
+      <div id="proposals" class="prop-grid"></div>
+    </section>
+
     <div class="layout">
       <section class="panel" aria-labelledby="objects-title">
         <div class="panel-head">
@@ -115,6 +134,7 @@
             <li><kbd>x</kbd> compare</li><li><kbd>[</kbd><kbd>]</kbd> page</li>
             <li><kbd>v</kbd> view in 3D</li><li><kbd>?</kbd> help</li>
             <li><kbd>1</kbd>–<kbd>6</kbd> presets</li><li><kbd>Esc</kbd> close</li>
+            <li><kbd>p</kbd> proposals</li>
           </ul>
         </section>
       </aside>
@@ -136,6 +156,7 @@
   <aside id="drawer" class="drawer" aria-label="Object detail" aria-hidden="true" tabindex="-1"></aside>
   <div id="scrim" class="scrim" hidden></div>
   <dialog id="watch-dialog" class="dialog" aria-labelledby="watch-dialog-title"></dialog>
+  <dialog id="approve-dialog" class="dialog" aria-labelledby="approve-dialog-title"></dialog>
   <dialog id="help-dialog" class="dialog small" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard shortcuts</h2>
     <table class="help">
@@ -147,6 +168,7 @@
       <tr><td><kbd>x</kbd></td><td>Add to / remove from the comparison (up to 3)</td></tr>
       <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Previous / next page</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>6</kbd></td><td>Filter presets</td></tr>
+      <tr><td><kbd>p</kbd></td><td>Go to the Watchlist Analyst's proposals</td></tr>
       <tr><td><kbd>0</kbd></td><td>Clear all filters</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close the drawer or dialog</td></tr>
     </table>
