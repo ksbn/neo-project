@@ -20,15 +20,23 @@ def test_the_dashboard_and_its_modules_are_served(api):
         assert api.client.get(f"/{name}").status_code == 200, name
 
 
+def _template(path: str) -> str:
+    """A path with its parameters blanked, so "${encodeURIComponent(id)}" matches "{proposal_id}"."""
+    return re.sub(r"\$?\{[^}]+\}", "{}", path)
+
+
 def test_the_ui_calls_only_operations_in_the_contract():
     """Every API path the UI requests, as a template, is an operation of openapi.yaml."""
     src = SOURCES["api.js"]
     calls = re.findall(r'request\(\s*[`"](/[^`"]*)[`"](?:,\s*\{[^}]*method:\s*"(\w+)")?', src)
-    used = {((method or "GET"), re.sub(r"\$\{[^}]+\}", "{neo_reference_id}", path)) for path, method in calls}
+    used = {((method or "GET"), _template(path)) for path, method in calls}
     boot = re.findall(r"fetch\(`/api/v1(/[^`?]*)", SOURCES["viewport-boot.js"])  # the 3D page's own GET
-    used |= {("GET", re.sub(r"\$\{[^}]+\}", "{neo_reference_id}", path)) for path in boot}
-    assert ("GET", "/objects/{neo_reference_id}/trajectory") in used
-    assert used <= operations(), used - operations()
+    used |= {("GET", _template(path)) for path in boot}
+    contract = {(method, _template(path)) for method, path in operations()}
+    assert ("GET", "/objects/{}/trajectory") in used
+    assert {("POST", "/watchlist-proposals/analyze"), ("POST", "/watchlist-proposals/{}/approve"),
+            ("POST", "/watchlist-proposals/{}/reject"), ("GET", "/watchlist-proposals")} <= used
+    assert used <= contract, used - contract
     fetching = {n for n, s in SOURCES.items() if "fetch(" in s}
     assert fetching == {"api.js", "viewport-boot.js"}, fetching  # no other side doors
 
@@ -57,3 +65,14 @@ def test_browsers_recheck_the_dashboard_after_an_update(api):
     for path in ("/", "/app.css", "/app.js", "/viewport.html?id=1", "/viewport-scene.js"):
         assert api.client.get(path).headers["Cache-Control"] == "no-cache", path
     assert api.client.get("/app.css").headers.get("ETag")  # so an unchanged file is a cheap 304
+
+
+def test_the_proposals_inbox_is_on_the_page(api):
+    """The Watchlist Analyst panel and its approval dialog (ADR 0004)."""
+    page = api.client.get("/").text
+    for marker in ('id="analyst"', 'id="analyze"', 'id="use-llm"', 'id="proposal-tabs"', 'id="proposals"',
+                   'id="approve-dialog"'):
+        assert marker in page, marker
+    assert 'from "./proposals.js"' in SOURCES["app.js"]
+    panel = SOURCES["proposals.js"]
+    assert '"Idempotency-Key":' not in panel and "api.approve(" in panel  # the header is set in api.js only

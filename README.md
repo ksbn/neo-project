@@ -202,6 +202,12 @@ curl localhost:8010/api/v1/watchlist
 
 The analyst **proposes**; only `approve` adds to the watchlist ([ADR 0004](docs/adr/0004-watchlist-analyst-proposals.md)).
 
+In the dashboard (http://localhost:8010, press `p`): the **✦ Watchlist Analyst** panel lists proposals as
+cards (Pending / Approved / Rejected) with their triggers, numbers, reason and who wrote it (LLM or rules).
+**✦ Analyze** runs the analysis and says when it fell back to the rules; **★ Approve…** opens a short form
+(priority, threshold, note prefilled with the reason, tags) and retries safely with one Idempotency-Key;
+**Reject** asks for confirmation on the card.
+
 1. **The rules choose** (`domain/proposals.py`): a pass ≤ 5 LD, a potentially hazardous object ≤ 20 LD, a
    pass ≥ 30 km/s ≤ 20 LD, or an object ≥ 1 km ≤ 50 LD; recorded passes of the last 30 days and predicted
    passes within `horizon_days`. One proposal per object (its strongest pass); watched objects are skipped.

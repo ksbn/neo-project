@@ -385,3 +385,70 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .toast.error { border-color: rgba(255, 107, 122, 0.55); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------------------------------------------------------------- Watchlist Analyst (proposals inbox) */
+.analyst { margin-bottom: 20px; }
+.analyst-head { flex-wrap: wrap; align-items: flex-start; }
+.analyst-head h2 { margin-bottom: 4px; }
+.analyst-head #proposals-count { font-size: 0.8rem; }
+.analyst-controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.analyst-hint { font-size: 0.8rem; margin: 0 0 12px; }
+.analyst-hint b { color: var(--text); font-weight: 600; }
+.tab-count:not(:empty) { margin-left: 6px; font-size: 0.68rem; font-weight: 700; padding: 0 6px; border-radius: 999px;
+                         background: rgba(255, 255, 255, 0.14); }
+.segmented label:has(input:checked) .tab-count { background: rgba(6, 16, 34, 0.18); }
+.switch { display: inline-flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch .track { width: 34px; height: 20px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); border: 1px solid var(--line);
+                 position: relative; transition: background 0.2s var(--ease); }
+.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+                        background: #fff; transition: transform 0.2s var(--ease); }
+.switch input:checked + .track { background: var(--accent); border-color: transparent; box-shadow: 0 0 14px rgba(142, 197, 255, 0.4); }
+.switch input:checked + .track::after { transform: translateX(14px); background: #061022; }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+#analysis-result .banner { margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.banner.warn { background: rgba(255, 214, 107, 0.08); border: 1px solid rgba(255, 214, 107, 0.4); }
+.banner .fallback { flex-basis: 100%; color: var(--watch); font-size: 0.8rem; }
+
+.prop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.prop-grid .wide { grid-column: 1 / -1; }
+.prop-grid .center { text-align: center; }
+.prop-card { position: relative; display: grid; gap: 10px; align-content: start; padding: 16px 16px 14px; border-radius: 20px; min-height: 120px;
+             background: linear-gradient(180deg, rgba(255,255,255,0.08), rgba(255,255,255,0.025)); border: 1px solid var(--line-soft);
+             box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); transition: transform 0.2s var(--ease), border-color 0.2s, box-shadow 0.2s;
+             animation: rise 0.3s var(--ease); }
+.prop-card:not(.skeleton):hover { transform: translateY(-2px); border-color: rgba(142, 197, 255, 0.4); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+.prop-card.skeleton { min-height: 210px; background: linear-gradient(90deg, rgba(255,255,255,0.04) 0%, rgba(255,255,255,0.10) 50%, rgba(255,255,255,0.04) 100%);
+                      background-size: 200% 100%; animation: shimmer 1.3s infinite; }
+.prop-card.status-pending::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px; border-radius: 3px;
+                                    background: linear-gradient(180deg, var(--gold), var(--accent)); box-shadow: 0 0 12px rgba(243, 196, 107, 0.5); }
+.prop-card.status-rejected { opacity: 0.72; }
+.prop-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.prop-name { all: unset; cursor: pointer; font-weight: 600; font-size: 1.02rem; line-height: 1.25; }
+.prop-name:hover { color: var(--gold); }
+.prop-name:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.src { font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.src-llm { color: #d9c2ff; background: rgba(176, 140, 255, 0.14); border: 1px solid rgba(176, 140, 255, 0.45); }
+.src-rules { color: var(--muted); border: 1px solid var(--line); }
+.trig-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.trig { font-size: 0.7rem; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--text); background: rgba(255, 255, 255, 0.05); }
+.trig-close { border-color: rgba(255, 107, 122, 0.5); color: #ffb3bb; }
+.trig-hazard { border-color: rgba(255, 173, 92, 0.5); color: #ffcf9e; }
+.trig-fast { border-color: rgba(142, 197, 255, 0.5); color: #bfdcff; }
+.trig-large { border-color: rgba(243, 196, 107, 0.5); color: #f7d99c; }
+.prop-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0; padding: 10px 0; border-block: 1px solid var(--line-soft); }
+.prop-metrics dt { font-size: 0.62rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+.prop-metrics dd { margin: 2px 0 0; font-size: 0.86rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.prop-reason { margin: 0; font-size: 0.86rem; line-height: 1.5; color: rgba(232, 238, 255, 0.9); }
+.prop-card footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.76rem; }
+.card-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.card-error:not(:empty) { font-size: 0.78rem; color: #ffa3ad; }
+.btn.danger { background: rgba(255, 107, 122, 0.18); border-color: rgba(255, 107, 122, 0.55); color: #ffc1c8; }
+.btn.danger:hover { background: rgba(255, 107, 122, 0.28); }
+.approve-for { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 0.95rem; margin-top: -6px; }
+.threshold.compact { grid-template-columns: auto 120px; justify-content: start; }
+@media (max-width: 640px) {
+  .analyst-controls { width: 100%; }
+  .prop-grid { grid-template-columns: 1fr; }
+  .prop-metrics { grid-template-columns: repeat(2, 1fr); }
+}
