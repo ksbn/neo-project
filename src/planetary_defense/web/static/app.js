@@ -494,6 +494,7 @@ function onKey(e) {
 // ------------------------------------------------------------------ wiring
 
 const chart = new ApproachMap($("#chart"), {
+  story: $("#chart-story"),
   onHover: (id) => highlight(id),
   onSelect: (id) => viewport.track(id),
   onBrush: (from, to) => setFilters({ approach_from: from, approach_to: to }),

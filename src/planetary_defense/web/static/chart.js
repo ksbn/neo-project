@@ -3,15 +3,18 @@
 
 import { el, svg, clear } from "./dom.js";
 
-// The glass palette (app.css :root): ice blue, warm yellow, amber, coral; quiet objects are soft white.
+// The glass palette (app.css :root): ice blue, warm yellow, amber, coral; quiet objects are white.
 const COLORS = { info: "#8ec5ff", watch: "#ffd66b", warning: "#ffad5c", critical: "#ff6b7a" };
-const QUIET = "#dbe7ff";
-const PAD = { left: 46, right: 12, top: 10, bottom: 24 };
+const QUIET = "#ffffff";
+// Reference-line labels sit in a right margin, like a chart printed on glass.
+const PAD = { left: 14, right: 78, top: 16, bottom: 28 };
 const DAY = 86_400_000;
+const MD = (t) => { const d = new Date(t); return `${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`; };
 
 export class ApproachMap {
-  constructor(container, { onHover, onSelect, onBrush }) {
+  constructor(container, { onHover, onSelect, onBrush, story }) {
     this.container = container;
+    this.story = story;
     this.handlers = { onHover, onSelect, onBrush };
     this.items = [];
     this.hotId = null;
@@ -36,6 +39,7 @@ export class ApproachMap {
     const width = container.clientWidth, height = container.clientHeight;
     if (!width || !height) return;
     if (!items.length) {
+      if (this.story) this.story.textContent = "Nothing in view for these filters.";
       clear(container, el("div", { class: "state" }, "No passes to plot for these filters."));
       return;
     }
@@ -49,25 +53,48 @@ export class ApproachMap {
 
     const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img",
       "aria-label": `Approach map of ${items.length} objects` });
+    const right = width - PAD.right, bottom = height - PAD.bottom;
 
-    // grid and axes
+    // The close zone glows: the nearer to Earth, the brighter (below 10 LD, or the lower third of the plot).
+    const third = bottom - (bottom - PAD.top) * 0.38;
+    const glowTop = 10 >= 10 ** y0 && 10 <= 10 ** y1 ? Math.min(sy(10), third) : third;
+    root.append(svg("defs", {}, svg("linearGradient", { id: "close-glow", x1: 0, y1: 0, x2: 0, y2: 1 },
+      svg("stop", { offset: "0%", "stop-color": "#5a78ff", "stop-opacity": 0 }),
+      svg("stop", { offset: "100%", "stop-color": "#7d96ff", "stop-opacity": 0.42 }))),
+      svg("rect", { class: "zone", x: PAD.left, y: glowTop, width: right - PAD.left, height: bottom - glowTop, rx: 14, fill: "url(#close-glow)" }));
+
+    // dotted reference lines with their labels in the right margin
     const grid = svg("g", { class: "grid" }), axis = svg("g", { class: "axis" });
     for (let p = Math.ceil(y0); p <= Math.floor(y1); p++) {
-      const y = sy(10 ** p);
-      grid.append(svg("line", { x1: PAD.left, x2: width - PAD.right, y1: y, y2: y }));
-      axis.append(svg("text", { x: PAD.left - 6, y: y + 3, "text-anchor": "end" }, `${10 ** p >= 1 ? 10 ** p : (10 ** p).toFixed(1)} LD`));
+      const v = 10 ** p, y = sy(v);
+      if (v === 1) continue;  // the Moon's line is drawn below
+      grid.append(svg("line", { x1: PAD.left, x2: right, y1: y, y2: y }));
+      axis.append(svg("text", { x: right + 12, y: y + 3 }, `${v >= 1 ? v : v.toFixed(1)} LD`));
     }
-    const span = (x1 - x0) / DAY, stepDays = span > 120 ? 30 : span > 40 ? 7 : span > 12 ? 2 : 1;
-    for (let t = Math.ceil(x0 / DAY) * DAY; t <= x1; t += stepDays * DAY) {
-      const d = new Date(t);
-      axis.append(svg("text", { x: sx(t), y: height - 6, "text-anchor": "middle" },
-        `${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`));
+    if (1 >= 10 ** y0 && 1 <= 10 ** y1) {  // the Moon's distance
+      root.append(svg("line", { class: "ld1", x1: PAD.left, x2: right, y1: sy(1), y2: sy(1) }));
+      axis.append(svg("text", { class: "moon", x: right + 12, y: sy(1) + 3 }, "MOON 1 LD"));
+    }
+    const span = (x1 - x0) / DAY, perDay = (right - PAD.left) / span;  // a date label needs about 58px
+    const stepDays = [1, 2, 4, 7, 10, 14, 30, 60].find((d) => d * perDay >= 58) ?? 90;
+    for (let t = Math.ceil(x0 / DAY) * DAY; t <= x1 - DAY / 2; t += stepDays * DAY) {
+      axis.append(svg("text", { x: sx(t), y: height - 8, "text-anchor": "middle" }, MD(t)));
     }
     root.append(grid, axis);
-    if (1 >= 10 ** y0 && 1 <= 10 ** y1) {  // the Moon's distance
-      root.append(svg("line", { class: "ld1", x1: PAD.left, x2: width - PAD.right, y1: sy(1), y2: sy(1) }),
-        svg("text", { x: width - PAD.right - 2, y: sy(1) - 3, "text-anchor": "end", fill: "#ff6b7a", "font-size": 10 }, "Moon · 1 LD"));
+
+    // one stem per day, from its closest pass to its farthest (the dots sit on it)
+    const byDay = new Map();
+    for (const o of items) {
+      const k = o.latest_approach.date, v = o.latest_approach.miss_distance_ld;
+      const [lo, hi] = byDay.get(k) ?? [v, v];
+      byDay.set(k, [Math.min(lo, v), Math.max(hi, v)]);
     }
+    const stems = svg("g", { class: "stems" });
+    for (const [day, [lo, hi]] of byDay) {
+      const x = sx(Date.parse(day));
+      if (hi > lo) stems.append(svg("line", { x1: x, x2: x, y1: sy(hi), y2: sy(lo) }));
+    }
+    root.append(stems);
 
     // brush layer (behind dots)
     const brush = svg("rect", { class: "brush", y: PAD.top, height: height - PAD.top - PAD.bottom, width: 0, visibility: "hidden" });
@@ -99,11 +126,11 @@ export class ApproachMap {
     const sorted = [...items].sort((a, b) => (b.estimated_diameter_max_m ?? 0) - (a.estimated_diameter_max_m ?? 0));
     for (const o of sorted) {
       const a = o.latest_approach;
-      const r = o.estimated_diameter_max_m ? Math.min(12, 3 + Math.sqrt(o.estimated_diameter_max_m) / 6) : 3;
+      const r = o.estimated_diameter_max_m ? Math.min(7, 2.6 + Math.sqrt(o.estimated_diameter_max_m) / 12) : 2.6;
       const dot = svg("circle", {
-        class: ["dot", o.is_potentially_hazardous && "pha", o.neo_reference_id === this.hotId && "hot"],
+        class: ["dot", o.alert_level && "alerted", o.is_potentially_hazardous && "pha", o.neo_reference_id === this.hotId && "hot"],
         cx: sx(Date.parse(a.date)), cy: sy(a.miss_distance_ld), r,
-        fill: COLORS[o.alert_level] ?? QUIET, dataset: { id: o.neo_reference_id },
+        fill: COLORS[o.alert_level] ?? QUIET, color: COLORS[o.alert_level] ?? QUIET, dataset: { id: o.neo_reference_id },
         tabindex: 0, role: "button", "aria-label": `${o.name}, ${a.miss_distance_ld.toFixed(2)} lunar distances on ${a.date}`,
       });
       const show = () => {
@@ -123,6 +150,11 @@ export class ApproachMap {
       root.append(dot);
     }
     clear(container, root, tooltip);
+    if (this.story) {
+      const near = items.reduce((a, b) => (b.latest_approach.miss_distance_ld < a.latest_approach.miss_distance_ld ? b : a));
+      const n = near.latest_approach;
+      this.story.textContent = `Closest in view: ${near.name}, ${n.miss_distance_ld.toFixed(2)} LD on ${n.date}.`;
+    }
     this.container.classList.toggle("dimmed", this.dims());
   }
 }

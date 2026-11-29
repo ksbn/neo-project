@@ -262,7 +262,7 @@ button.tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3p
 /* ---------------------------------------------------------------- hero: the 3D stage as the story */
 .hero { border-radius: 44px; padding: 26px 26px 16px; }
 .hero-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; padding: 2px 6px 14px; }
-.eyebrow { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent); }
+.eyebrow { font-family: var(--mono); font-size: 0.66rem; font-weight: 400; letter-spacing: 0.22em; text-transform: uppercase; color: rgba(238, 243, 255, 0.72); }
 .vp-title { font-size: clamp(1.8rem, 3.2vw, 2.9rem); font-weight: 650; letter-spacing: -0.01em; line-height: 1.15; margin-top: 4px; }
 .vp-title .vp-name { color: var(--text); text-shadow: 0 0 30px rgba(243, 196, 107, 0.25); }
 .vp-title .vp-sub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 0.82rem; font-weight: 400;
@@ -271,8 +271,14 @@ button.tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3p
 .vp-controls { display: flex; gap: 8px; align-items: center; }
 /* The scene and its telemetry side by side: the card never hides any of the drawing. */
 .hero-stage { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; gap: 14px; align-items: stretch; }
-.vp-frame { width: 100%; height: clamp(420px, 58vh, 620px); display: block; background: #050912;
-            border: 1px solid var(--line-soft); border-radius: 30px; }
+.vp-frame { width: 100%; height: clamp(420px, 58vh, 620px); display: block; color-scheme: dark;
+            /* the scene is transparent: a deep glass well with a blue bloom at its foot, the video behind */
+            background:
+              radial-gradient(70% 45% at 50% 112%, rgba(110, 140, 255, 0.42), transparent 70%),
+              radial-gradient(60% 50% at 50% 45%, rgba(255, 255, 255, 0.05), transparent 70%),
+              linear-gradient(180deg, rgba(4, 8, 22, 0.28), rgba(4, 8, 22, 0.5));
+            border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 30px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3); }
 .telemetry-card { padding: 20px 22px; border-radius: 30px; overflow-y: auto; max-height: clamp(420px, 58vh, 620px); }
 .telemetry-card .kv { margin-top: 12px; grid-template-columns: auto minmax(0, 1fr); gap: 9px 14px; font-size: 0.83rem; }
 .telemetry-card .kv dt { white-space: nowrap; }
@@ -322,17 +328,25 @@ select { padding: 7px 14px; }
 
 /* ---------------------------------------------------------------- approach map: a sky chart */
 .chart-wrap { margin: 0 0 14px; padding: 16px 20px 8px; border-radius: 30px; overflow: visible; }
-.chart-wrap figcaption { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 0.74rem; color: var(--muted); }
-.chart { height: 220px; position: relative; }
-.chart svg { width: 100%; height: 100%; display: block; user-select: none; }
-.chart .axis text { fill: var(--faint); font-size: 10px; font-family: var(--font); }
-.chart .grid line { stroke: rgba(255, 255, 255, 0.07); stroke-dasharray: 1 5; }
-.chart .ld1 { stroke: var(--critical); stroke-dasharray: 4 4; opacity: 0.55; }
-.chart .dot { cursor: pointer; transition: r 0.15s var(--ease), opacity 0.2s; stroke: none; }
-.chart .dot.pha { stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.2; }
-.chart .dot.hot { stroke: var(--gold); stroke-width: 2.5; }
-.chart.dimmed .dot:not(.hot) { opacity: 0.2; }
-.chart .brush { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); }
+.chart-wrap figcaption { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 4px 4px 6px; }
+.chart-title { font-size: 0.86rem; font-weight: 500; color: rgba(238, 243, 255, 0.92); }
+.chart-story { margin: 4px 0 0; font-size: 1.1rem; font-weight: 500; line-height: 1.35; }
+.chart-meta { display: grid; gap: 4px; justify-items: end; text-align: right; }
+.unit.faint { color: var(--faint); }
+.chart { height: 270px; position: relative; }
+.chart svg { width: 100%; height: 100%; display: block; user-select: none; overflow: visible; }
+.chart .axis text { fill: rgba(238, 243, 255, 0.62); font-size: 9.5px; font-family: var(--mono); letter-spacing: 0.16em; }
+.chart .axis text.moon { fill: #ff9aa5; }
+.chart .grid line { stroke: rgba(255, 255, 255, 0.34); stroke-width: 1.2; stroke-dasharray: 0.1 6; stroke-linecap: round; }
+.chart .ld1 { stroke: #ff8a96; stroke-width: 1.4; stroke-dasharray: 0.1 6; stroke-linecap: round; opacity: 0.9; }
+.chart .stems line { stroke: rgba(255, 255, 255, 0.42); stroke-width: 1.6; stroke-linecap: round; }
+.chart .dot { cursor: pointer; transition: r 0.15s var(--ease), opacity 0.2s; stroke: none; opacity: 0.92; }
+.chart .dot.alerted { filter: drop-shadow(0 0 4px currentColor); }
+.chart .dot.pha { stroke: rgba(255, 255, 255, 0.95); stroke-width: 1.2; }
+.chart .dot:hover, .chart .dot:focus-visible { r: 7; opacity: 1; outline: none; }
+.chart .dot.hot { stroke: #fff; stroke-width: 2.5; opacity: 1; filter: drop-shadow(0 0 8px #fff); }
+.chart.dimmed .dot:not(.hot) { opacity: 0.5; }
+.chart .brush { fill: #ffffff; fill-opacity: 0.1; stroke: rgba(255, 255, 255, 0.7); rx: 10; }
 .tooltip { position: absolute; pointer-events: none; padding: 7px 10px; border-radius: 12px; font-size: 0.76rem; white-space: nowrap; z-index: 5;
            transform: translate(-50%, -118%); background: var(--glass-strong); border: 1px solid var(--line);
            -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }

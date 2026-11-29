@@ -28,8 +28,8 @@ try {
   throw error;
 }
 
-const PALETTE = { teal: 0x8ec5ff, ring: 0x9fd0ff, selected: payload.hazardous ? 0xff7a5c : 0xf3c46b };  // ice blue, gold (theme.py)
-const CONTEXT_COLORS = [0xf2c94c, 0xf2994a, 0x9b8cff, 0x56ccf2, 0x6fcf97, 0xff7aa2];
+const PALETTE = { teal: 0x8ec5ff, ring: 0xdfe8ff, selected: payload.hazardous ? 0xff7a5c : 0xf3c46b };  // ice blue, gold (theme.py)
+const CONTEXT_COLORS = [0xf2c94c, 0xf2994a, 0x8ec5ff, 0x56ccf2, 0x6fcf97, 0xff7aa2];
 const ecl = ([x, y, z]) => new THREE.Vector3(x, z, -y);
 const fmt = (value, digits = 2) => Number(value).toFixed(digits);
 const escapeHtml = (text) =>
@@ -41,13 +41,13 @@ const escapeHtml = (text) =>
 
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 } catch (error) {
   showNotice("This browser can't draw WebGL, so the 3D view is unavailable.");
   throw error;
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setClearColor(0x040a10);
+renderer.setClearColor(0x000000, 0);  // transparent: the dashboard's sky and video are the background
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 viewport.prepend(renderer.domElement);
 
@@ -67,17 +67,6 @@ function resize() {
 new ResizeObserver(resize).observe(viewport);
 resize();
 
-function starfield(count = 1800, radius = 900) {
-  const positions = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const v = new THREE.Vector3().randomDirection().multiplyScalar(radius * (0.6 + Math.random() * 0.4));
-    positions.set([v.x, v.y, v.z], i * 3);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  return new THREE.Points(geometry, new THREE.PointsMaterial({ color: 0x9fb7c8, size: 1.2, sizeAttenuation: false }));
-}
-scene.add(starfield());
 scene.add(new THREE.AmbientLight(0xffffff, 0.35));
 const sunlight = new THREE.DirectionalLight(0xffffff, 2.2);
 scene.add(sunlight);
@@ -111,6 +100,14 @@ function ringPoints(radius, segments = 180) {
   return points;
 }
 
+// A ring of evenly spaced dots, like the dot matrices on the dashboard's windows.
+function dottedRing(radius, color = 0xffffff, opacity = 0.55) {
+  const count = Math.max(48, Math.round(radius * 34));
+  const geometry = new THREE.BufferGeometry().setFromPoints(ringPoints(radius, count).slice(0, count));
+  return new THREE.Points(geometry, new THREE.PointsMaterial({ color, size: 2.2, sizeAttenuation: false,
+                                                                transparent: true, opacity, depthWrite: false }));
+}
+
 // A glowing tube: a bright core and a soft, additive halo.
 function glowTube(points, color, core, halo, haloOpacity) {
   const group = new THREE.Group();
@@ -139,34 +136,40 @@ function rock(radius) {
     new THREE.MeshStandardMaterial({ color: 0x8b8580, roughness: 0.95, flatShading: true }));
 }
 
-// A text label that stays the same size on screen; `boxed` draws the outlined callout.
-function label(text, color = "#dbe7ee", place = "right", boxed = false) {
+// A text label that stays the same size on screen, in spaced mono caps with a soft shadow (it sits over
+// the background video); `boxed` draws a frosted pill behind it.
+function label(text, color = "#eef3ff", place = "right", boxed = false) {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
-  const font = "500 28px system-ui, sans-serif";
+  const font = '500 24px "SF Mono", ui-monospace, Menlo, Consolas, monospace';
+  const caps = String(text).toUpperCase();
   ctx.font = font;
-  const pad = boxed ? 18 : 8;
-  canvas.width = Math.ceil(ctx.measureText(text).width) + pad * 2;
+  ctx.letterSpacing = "5px";
+  const pad = boxed ? 22 : 10;
+  canvas.width = Math.ceil(ctx.measureText(caps).width) + pad * 2;
   canvas.height = boxed ? 52 : 40;
   ctx.font = font;
+  ctx.letterSpacing = "5px";
   if (boxed) {
-    ctx.fillStyle = "rgba(8, 20, 30, 0.85)";
-    ctx.strokeStyle = "rgba(111, 227, 255, 0.55)";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(1, 1, canvas.width - 2, canvas.height - 2, 8);
+    ctx.roundRect(1, 1, canvas.width - 2, canvas.height - 2, canvas.height / 2);
     ctx.fill();
     ctx.stroke();
   }
+  ctx.shadowColor = "rgba(0, 0, 0, 0.7)";
+  ctx.shadowBlur = 6;
   ctx.fillStyle = color;
   ctx.textBaseline = "middle";
-  ctx.fillText(text, pad, canvas.height / 2);
+  ctx.fillText(caps, pad, canvas.height / 2 + 1);
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false, sizeAttenuation: false }));
-  const height = boxed ? 0.042 : 0.032;
+  const height = boxed ? 0.04 : 0.03;
   sprite.scale.set((height * canvas.width) / canvas.height, height, 1);
-  const centers = { right: [0, 0.5], above: [0.5, -0.6], below: [0.5, 1.6], left: [1, 0.5] };
+  const centers = { right: [0, 0.5], beside: [-0.08, 0.5], above: [0.5, -0.6], below: [0.5, 1.6], left: [1, 0.5] };
   sprite.center.set(...centers[place]);
   sprite.renderOrder = 10;
   return sprite;
@@ -209,7 +212,7 @@ function buildEarthView(e) {
 
   // The Moon's distance: a glowing 1 LD ring with the Moon on it (the Moon's real position isn't modelled).
   const moonOrbit = displayRadius(1);
-  group.add(glowRing(moonOrbit, PALETTE.ring, 0.018, 0.07));
+  group.add(glowRing(moonOrbit, PALETTE.ring, 0.009, 0.05));
   const moon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 48, 24),
     new THREE.MeshStandardMaterial({ color: 0xb8b8b8, roughness: 1 }));
   texture("moon_1024.jpg", (map) => {
@@ -220,17 +223,14 @@ function buildEarthView(e) {
   const moonAngle = -0.35;
   moon.position.set(moonOrbit * Math.cos(moonAngle), 0, moonOrbit * Math.sin(moonAngle));
   group.add(moon);
-  const moonLabel = label("Moon", "#e6eef3", "below");
+  const moonLabel = label("Moon · 1 LD", "#eef3ff", "below");
   moonLabel.position.copy(moon.position).add(new THREE.Vector3(0, -0.3, 0));
   group.add(moonLabel);
-  const ldLabel = label("1 LUNAR DISTANCE (LD)", "#e6eef3", "right", true);
-  ldLabel.position.set(moonOrbit * Math.cos(1.0), 0, moonOrbit * Math.sin(1.0));
-  group.add(ldLabel);
 
   // Faint scale rings so compressed distances can still be read.
   for (const ld of [10, 50]) {
-    group.add(line(ringPoints(displayRadius(ld)), 0x2a4a5a, { opacity: 0.6 }));
-    const ringLabel = label(`${ld} LD`, "#6f8a99", "right");
+    group.add(dottedRing(displayRadius(ld), 0xffffff, ld === 10 ? 0.6 : 0.4));
+    const ringLabel = label(`${ld} LD`, "rgba(238, 243, 255, 0.7)", "right");
     ringLabel.position.set(displayRadius(ld) * Math.cos(2.4), 0, displayRadius(ld) * Math.sin(2.4));
     group.add(ringLabel);
   }
@@ -259,7 +259,7 @@ function buildEarthView(e) {
   const closestMark = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   closestMark.position.copy(closest);
   group.add(closestMark);
-  const missLabel = label(`${payload.name} · ${fmt(e.miss_ld)} LD on ${e.approach_date}`, "#ffd2a1", "below");
+  const missLabel = label(`${payload.name} · ${fmt(e.miss_ld)} LD`, "#ffe2b8", "beside");
   missLabel.position.copy(closest);
   group.add(missLabel);
   const body = rock(0.11);
@@ -303,7 +303,10 @@ function buildSunView(s) {
                                   depthWrite: false }));
   group.add(sun, corona);
   const gridRadius = Math.ceil(extent * 2) / 2;
-  group.add(new THREE.PolarGridHelper(gridRadius, 12, gridRadius * 2, 96, 0x173040, 0x173040));
+  const polar = new THREE.PolarGridHelper(gridRadius, 12, gridRadius * 2, 96, 0x8ea6d8, 0x8ea6d8);
+  polar.material.transparent = true;
+  polar.material.opacity = 0.22;
+  group.add(polar);
   group.add(glowTube(earthPath, 0x56a8f5, extent * 0.004, extent * 0.012, 0.25));
   group.add(glowTube(asteroidPath, PALETTE.selected, extent * 0.004, extent * 0.012, 0.25));
 
@@ -312,9 +315,9 @@ function buildSunView(s) {
   const asteroid = rock(extent * 0.016);
   asteroid.position.copy(ecl(s.asteroid));
   group.add(earth, asteroid);
-  const earthLabel = label("Earth", "#9cc7ff", "above");
+  const earthLabel = label("Earth", "#bfdcff", "above");
   earthLabel.position.copy(earth.position);
-  const asteroidLabel = label(payload.name, "#ffd2a1", "below");
+  const asteroidLabel = label(payload.name, "#ffe2b8", "below");
   asteroidLabel.position.copy(asteroid.position);
   group.add(earthLabel, asteroidLabel);
 
