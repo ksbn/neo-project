@@ -26,6 +26,7 @@ from contract import ContractClient
 
 ANALYZE = "/watchlist-proposals/analyze"
 LIST = "/watchlist-proposals"
+APPROVE = "/watchlist-proposals/{proposal_id}/approve"
 REJECT = "/watchlist-proposals/{proposal_id}/reject"
 Calls = list[tuple[str, dict[str, Any]]]
 Policy = Callable[[int, list[str], list[dict[str, Any]]], "Calls | str | Exception"]
@@ -145,19 +146,58 @@ def test_the_briefing_and_tools_carry_real_catalog_data(seeded):
     assert chat.tool_results()["t1-0"]["count"] == 2
 
 
-def test_a_skipped_candidate_is_reported_and_not_stored(seeded):
-    def policy(turn_no: int, ids: list[str], _m: list[dict[str, Any]]) -> Calls | str:
-        if turn_no == 0:
-            return [decide(item(NEAR, priority="critical", threshold=1.0), item(ZOOZVE),
-                           item(KF54, "skip", None, reason="18.8 LD and no closer pass predicted."))]
-        return "done"
+def skip_kf54(turn_no: int, ids: list[str], _m: list[dict[str, Any]]) -> Calls | str:
+    if turn_no == 0:
+        return [decide(item(NEAR, priority="critical", threshold=1.0), item(ZOOZVE),
+                       item(KF54, "skip", None, reason="18.8 LD and no closer pass predicted."))]
+    return "done"
 
-    body = client_for(seeded, ScriptedChat(policy)).post(ANALYZE, json={}).json()
+
+def test_a_skip_is_stored_as_dismissed_and_reported(seeded):
+    api = client_for(seeded, ScriptedChat(skip_kf54))
+    body = api.post(ANALYZE, json={}).json()
     assert body["skipped"] == [{"neo_reference_id": KF54, "name": "(2001 KF54)",
                                 "reason": "18.8 LD and no closer pass predicted."}]
     assert set(by_ref(body)) == {NEAR, ZOOZVE} and body["created"] == 2 and not body["fallback_used"]
-    assert body["agent_turns"] == 1
-    assert count(seeded, "watchlist_proposals") == 2
+    dismissed = api.get(LIST, params={"status": "dismissed"}).json()["items"]
+    assert len(dismissed) == 1
+    kf54 = dismissed[0]
+    assert (kf54["neo_reference_id"], kf54["status"], kf54["source"], kf54["provider"]) == (
+        KF54, "dismissed", "agent", "groq")
+    assert kf54["reason"] == "18.8 LD and no closer pass predicted." and kf54["decided_at"] is not None
+    assert (kf54["suggested_priority"], kf54["watchlist_entry_id"]) == (None, None)
+    assert kf54["trace"][-1] == {"tool": "skip", "arguments": item(KF54, "skip", None,
+                                 reason="18.8 LD and no closer pass predicted."),
+                                 "result": "18.8 LD and no closer pass predicted."}
+    assert count(seeded, "watchlist") == 0
+
+
+def test_a_dismissed_pass_is_never_sent_to_the_agent_again(seeded):
+    client_for(seeded, ScriptedChat(skip_kf54)).post(ANALYZE, json={})
+    chat = ScriptedChat(diligent)
+    again = client_for(seeded, chat).post(ANALYZE, json={}).json()
+    assert (again["candidates"], again["created"], again["unchanged"], again["skipped"]) == (3, 0, 3, [])
+    assert chat.requests == []  # nothing new: no tokens spent
+
+
+def test_the_operator_can_overrule_a_dismissal(seeded):
+    api = client_for(seeded, ScriptedChat(skip_kf54))
+    api.post(ANALYZE, json={})
+    kf54 = api.get(LIST, params={"status": "dismissed"}).json()["items"][0]
+    r = api.post(APPROVE, path_params={"proposal_id": kf54["id"]}, json={"priority": "high"})
+    assert r.status_code == 201 and r.json()["proposal_id"] == kf54["id"]
+    approved = api.get(LIST, params={"status": "approved"}).json()["items"]
+    assert [(p["neo_reference_id"], p["source"]) for p in approved] == [(KF54, "agent")]
+    assert api.get(LIST, params={"status": "dismissed"}).json()["items"] == []
+
+
+def test_a_dismissal_can_be_confirmed_by_rejecting_it(seeded):
+    api = client_for(seeded, ScriptedChat(skip_kf54))
+    api.post(ANALYZE, json={})
+    kf54 = api.get(LIST, params={"status": "dismissed"}).json()["items"][0]
+    r = api.post(REJECT, path_params={"proposal_id": kf54["id"]})
+    assert r.status_code == 200 and r.json()["status"] == "rejected"
+    assert count(seeded, "watchlist") == 0
 
 
 def test_the_briefing_includes_the_operators_past_decisions(seeded):

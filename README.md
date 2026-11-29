@@ -225,6 +225,15 @@ agent's suggested priority and threshold, and **How it decided** (the agent's st
    both. Approving twice returns the same entry (`200`); an `Idempotency-Key` retry replays the `201`;
    the same key with a different body is `422`. A rejected proposal can't be approved (`409`).
 
+**On a schedule** ([ADR 0006](docs/adr/0006-scheduled-watchlist-analyst-and-dismissed-proposals.md)): with
+`ANALYST_ENABLED=true` in `.env`, the daily job runs `neo-analyst` after each successful pipeline run and shows
+a macOS notification when something needs your decision ("2 new proposals: Zoozve (high), …", or "Rules
+decided: groq rate-limited"). By hand: `neo-analyst --print` (`--rules-only`, `--max-proposals N`,
+`--no-notify`). Objects the agent decides aren't worth watching are kept under **Dismissed** with its reason
+and trace: the same pass is never sent to the agent again (a re-run on unchanged data makes no model
+calls), and you can still **Approve anyway** or **Reject**. Exit codes: 0 done, 1 configuration, 4 data
+unreadable; the daily job never fails because of the analyst.
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.
