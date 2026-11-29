@@ -78,7 +78,9 @@ def parameter_schema(method: str, path: str, name: str) -> dict[str, Any]:
 def check_response(method: str, path: str, response: Response) -> None:
     """The status is declared, the declared headers are present, and the body matches the schema."""
     spec, pointer = response_spec(method, path, response.status_code)
-    for header in spec.get("headers", {}):
+    for header, declared in spec.get("headers", {}).items():
+        if isinstance(declared, dict) and declared.get("required") is False:
+            continue  # documented as optional (e.g. Set-Cookie on a login with nothing to sign in to)
         assert header.lower() in response.headers, f"{method} {path} {response.status_code}: missing {header}"
     content = spec.get("content", {}).get("application/json")
     if content is not None:

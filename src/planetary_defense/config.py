@@ -72,6 +72,28 @@ class LlmConfig:
 
 
 @dataclass(frozen=True)
+class AuthConfig:
+    """The one operator account of a private deployment (ADR 0007)."""
+
+    username: str
+    password_hash: str = field(repr=False)   # scrypt, from `neo-api --hash-password`; never the password
+    session_secret: str = field(repr=False)  # signs the session cookies; rotating it signs everyone out
+    session_hours: float = 12.0
+    cookie_secure: bool = True               # false only for local http testing
+
+
+def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
+
+
+@dataclass(frozen=True)
 class Settings:
     """A snapshot of the environment, validated per use.
 
@@ -117,6 +139,39 @@ class Settings:
     def briefing_enabled(self) -> bool:
         """Whether the daily job writes a briefing after each run (BRIEFING_ENABLED, default false)."""
         return (self.env.get("BRIEFING_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def auth(self) -> AuthConfig | None:
+        """The operator login, or None when no password is configured (local development: the API is open).
+
+        Raises:
+            ConfigError: AUTH_REQUIRED is true but the login isn't configured, or a setting is invalid.
+        """
+        env = {k: (v or "").strip() for k, v in self.env.items()}
+        required = _flag(env, "AUTH_REQUIRED", False)
+        password_hash = env.get("AUTH_PASSWORD_HASH", "")
+        if not password_hash:
+            if required:
+                raise ConfigError("AUTH_REQUIRED is true but AUTH_PASSWORD_HASH is not set "
+                                  "(create it with `neo-api --hash-password`)")
+            return None
+        if not password_hash.startswith("scrypt:") or password_hash.count(":") != 5:
+            raise ConfigError("AUTH_PASSWORD_HASH is not a hash from `neo-api --hash-password`")
+        secret = env.get("AUTH_SESSION_SECRET", "")
+        if len(secret) < 32:
+            raise ConfigError("AUTH_SESSION_SECRET must be at least 32 characters (`neo-api --hash-password` "
+                              "prints one)")
+        try:
+            hours = float(env.get("AUTH_SESSION_HOURS") or 12)
+        except ValueError:
+            raise ConfigError("AUTH_SESSION_HOURS must be a number of hours") from None
+        if not 0 < hours <= 24 * 30:
+            raise ConfigError("AUTH_SESSION_HOURS must be between 0 and 720")
+        return AuthConfig(env.get("AUTH_USERNAME") or "operator", password_hash, secret, hours,
+                          _flag(env, "AUTH_COOKIE_SECURE", True))
+
+    def forwarded_allow_ips(self) -> str:
+        """Proxies whose X-Forwarded-For is trusted (FORWARDED_ALLOW_IPS; "*" behind Cloud Run)."""
+        return (self.env.get("FORWARDED_ALLOW_IPS") or "127.0.0.1").strip()
 
     def analyst_enabled(self) -> bool:
         """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""

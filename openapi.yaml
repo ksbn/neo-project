@@ -78,7 +78,10 @@ paths:
           description: Signed in; the session cookie is set.
           headers:
             Set-Cookie:
-              description: '`astraea_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`'
+              description: |
+                `astraea_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`. Absent
+                when the server has no login configured (nothing to sign in to).
+              required: false
               schema:
                 type: string
             X-Request-ID:
