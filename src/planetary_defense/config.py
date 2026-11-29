@@ -122,6 +122,17 @@ class Settings:
         """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""
         return (self.env.get("ANALYST_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
 
+    def analyst_horizon_days(self) -> int:
+        """How far ahead the scheduled analyst looks for passes (ANALYST_HORIZON_DAYS, 1-3653, default 365)."""
+        raw = (self.env.get("ANALYST_HORIZON_DAYS") or "365").strip()
+        try:
+            days = int(raw)
+        except ValueError:
+            raise ConfigError(f"ANALYST_HORIZON_DAYS must be a whole number of days, got {raw!r}") from None
+        if not 1 <= days <= 3653:
+            raise ConfigError(f"ANALYST_HORIZON_DAYS must be between 1 and 3653, got {days}")
+        return days
+
     def briefing_dir(self) -> Path:
         """Where briefings are written (BRIEFING_DIR, default ./briefings)."""
         return Path((self.env.get("BRIEFING_DIR") or "briefings").strip()).expanduser()

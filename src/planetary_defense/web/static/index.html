@@ -10,7 +10,14 @@
 </head>
 <body>
   <a class="skip" href="#table">Skip to the objects table</a>
-  <!-- What the glass looks through: drifting nebulae, a star and a ringed gas giant (decorative, CSS only). -->
+  <!-- The background video (media/README.md): shown only once it plays, or its poster once that loads. -->
+  <div class="backdrop" aria-hidden="true">
+    <!-- background.js picks media/space.webm or media/space.mp4, whichever exists and this browser plays. -->
+    <video id="bg-video" class="bg-video" muted loop playsinline disablepictureinpicture preload="none"
+           poster="media/space-poster.jpg" tabindex="-1"></video>
+    <div class="shade"></div>
+  </div>
+  <!-- What the glass looks through without a video: drifting nebulae, a star and a ringed gas giant (CSS only). -->
   <div class="cosmos" aria-hidden="true">
     <span class="nebula n1"></span><span class="nebula n2"></span><span class="nebula n3"></span><span class="nebula n4"></span>
     <span class="star-glow"></span>
@@ -60,6 +67,12 @@
         </div>
         <div class="analyst-controls">
           <div id="proposal-tabs" class="segmented" role="radiogroup" aria-label="Proposal status"></div>
+          <div id="horizon" class="segmented compact" role="radiogroup" aria-label="How far ahead to look"
+               title="How far ahead predicted passes are considered">
+            <label><input type="radio" name="horizon" value="365" checked>1 y</label>
+            <label><input type="radio" name="horizon" value="1826">5 y</label>
+            <label><input type="radio" name="horizon" value="3653">10 y</label>
+          </div>
           <label class="switch" title="Let the configured free LLM provider write the reasons; the rules always choose the objects">
             <input id="use-llm" type="checkbox" checked><span class="track" aria-hidden="true"></span>LLM reasons
           </label>

@@ -19,7 +19,11 @@ const TRIGGERS = {
 };
 const TABS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["dismissed", "Dismissed"]];
 
+const HORIZON_KEY = "astraea.analyst.horizonDays";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A per-browser convenience: storage can be blocked (private windows), so failures are ignored.
+const readSetting = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const writeSetting = (key, value) => { try { localStorage.setItem(key, value); } catch { /* not remembered */ } };
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 const TOOL_LABELS = {
@@ -72,6 +76,11 @@ export class ProposalsPanel {
     this.analyzeBtn = $("#analyze", root);
     this.useLlm = $("#use-llm", root);
     this.analyzeBtn.addEventListener("click", () => this.analyze());
+    this.horizon = $("#horizon", root);
+    const remembered = readSetting(HORIZON_KEY);
+    const pick = remembered && this.horizon?.querySelector(`input[value="${remembered}"]`);
+    if (pick) pick.checked = true;
+    this.horizon?.addEventListener("change", (e) => writeSetting(HORIZON_KEY, e.target.value));
     const tabs = $("#proposal-tabs", root);
     clear(tabs, TABS.map(([value, label]) => el("label", {},
       el("input", { type: "radio", name: "proposal-tab", value, checked: value === this.status,
@@ -192,7 +201,8 @@ export class ProposalsPanel {
       ? "The rules are shortlisting passes; the agent, if a provider is configured, is investigating each one…"
       : "The rules are shortlisting passes…"));
     try {
-      const { data } = await api.analyze({ use_llm: this.useLlm.checked });
+      const horizonDays = Number(this.horizon?.querySelector("input:checked")?.value ?? 365);
+      const { data } = await api.analyze({ use_llm: this.useLlm.checked, horizon_days: horizonDays });
       clear(this.result, this.summary(data));
       if (this.status !== "pending") $("input[value=pending]", this.root).click();
       else await this.load();

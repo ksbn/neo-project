@@ -156,6 +156,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                         help="Do nothing unless ANALYST_ENABLED is true (used by the daily job).")
     parser.add_argument("--max-proposals", type=int, default=10, choices=range(1, 51), metavar="1-50",
                         help="Most new or updated proposals in this run (default 10).")
+    parser.add_argument("--horizon-days", type=int, choices=range(1, 3654), metavar="1-3653",
+                        help="How far ahead predicted passes are considered (default ANALYST_HORIZON_DAYS, else 365).")
     parser.add_argument("--rules-only", action="store_true", help="Don't use the LLM agent, only the rules.")
     parser.add_argument("--no-notify", action="store_true", help="Don't show a macOS notification.")
     parser.add_argument("--print", action="store_true", help="Print the report.")
@@ -178,9 +180,11 @@ def main(
         settings = settings or Settings.load()
         if args.if_enabled and not settings.analyst_enabled():
             return ExitCode.OK
+        horizon = args.horizon_days or settings.analyst_horizon_days()  # settings first, then the database
         chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
         with open_analyst(settings, chat, missing) as analyst:
-            out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only)
+            out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only,
+                                  horizon_days=horizon)
     except ConfigError as exc:
         logger.error("Configuration error: %s", exc)
         return ExitCode.CONFIG_ERROR

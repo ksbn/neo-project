@@ -4,6 +4,7 @@
 // Filters live in the URL, so a view can be shared or restored with the back button.
 
 import { api } from "./api.js";
+import { startBackground } from "./background.js";
 import { ApproachMap } from "./chart.js";
 import { DetailDrawer } from "./detail.js";
 import { $, $$, LOCALE, SEVERITIES, badge, clear, debounce, el, ld, metres, na, relativeDays, svg, timeAgo } from "./dom.js";
@@ -459,6 +460,7 @@ $("#dock-watch").addEventListener("click", () => {
   form.open(item ? { neoId: item.neo_reference_id, name: item.name } : {});
 });
 
+startBackground();
 readUrl();
 buildFilters();
 syncControls();

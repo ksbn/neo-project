@@ -48,7 +48,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 # The 3D viewport's HTML template and scene script ship with the package.
 "planetary_defense.ui.components.orbital_3d" = ["frontend/*.html", "frontend/*.js"]
-"planetary_defense.web" = ["static/*"]
+"planetary_defense.web" = ["static/*", "static/media/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
