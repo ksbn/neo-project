@@ -1,0 +1,41 @@
+# ADR 0007: A private deployment with one operator login
+
+* Status: Accepted
+* Date: 2026-11-29
+* Contract change: adds `POST /auth/login`, `POST /auth/logout`, `GET /auth/session`, the `sessionCookie`
+  security scheme (required by every other operation), the `Unauthorized` (401) response on every
+  operation, the `LoginRequest` and `Session` schemas, and the `UNAUTHENTICATED` and
+  `INVALID_CREDENTIALS` error codes.
+
+## Context
+
+The dashboard is being deployed (Google Cloud Run, Neon Postgres; see `docs/deploy.md`). It can start
+analyses, approve proposals and edit the watchlist, and it calls a free LLM with the owner's key, so it
+must not be public. The Streamlit Control Room is retired at the same time: one dashboard to protect.
+There is one operator. No user management, no third-party identity provider, no extra runtime cost.
+
+## Decision
+
+* **One operator account from the environment.** `AUTH_USERNAME` and `AUTH_PASSWORD_HASH` (scrypt,
+  made with `neo-api --hash-password`; the password itself is never stored), `AUTH_SESSION_SECRET`
+  (at least 32 characters, signs the cookies).
+* **A signed, stateless session cookie** `astraea_session`: username and expiry, HMAC-SHA256 signed;
+  HttpOnly, Secure, SameSite=Strict, Path=/, 12 hours (`AUTH_SESSION_HOURS`). Rotating the secret signs
+  everyone out. No server-side session table.
+* **Everything is behind it when enabled:** `/api/v1/*` answers `401 UNAUTHENTICATED`; pages, scripts,
+  the video and `/api/docs` redirect to `/login.html`. Open: the login page and its two scripts,
+  `POST /auth/login`, `POST /auth/logout`.
+* **Cross-site requests:** SameSite=Strict means a browser never sends the cookie on a request started
+  by another site, so no CSRF token is needed; unsafe methods are only `POST`s with JSON bodies.
+* **Brute force:** login is rate-limited per client (10 attempts, then one per 20 s); a wrong username
+  and a wrong password get the same `401 INVALID_CREDENTIALS`, compared in constant time.
+* **Fail closed:** `AUTH_REQUIRED=true` (set on the deployment) refuses to start without a complete
+  configuration. Locally, without `AUTH_PASSWORD_HASH`, the API stays open as before, and
+  `GET /auth/session` says `auth_enabled: false`.
+
+## Consequences
+
+* The contract's `security` is now the session cookie; local development and the tests run without it.
+* Behind Cloud Run the client address comes from `X-Forwarded-For` (uvicorn `--proxy-headers`), so the
+  login limit is per real client.
+* Signing out on one browser does not end other sessions; rotating `AUTH_SESSION_SECRET` does.
