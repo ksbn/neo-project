@@ -220,6 +220,14 @@ and trace: the same pass is never sent to the agent again (a re-run on unchanged
 calls), and you can still **Approve anyway** or **Reject**. Exit codes: 0 done, 1 configuration, 4 data
 unreadable; the daily job never fails because of the analyst.
 
+### 8. Private deployment (Cloud Run + Neon + GitHub Actions)
+
+The dashboard and API run on Google Cloud Run behind a single operator login ([ADR 0007](docs/adr/0007-private-deployment-with-operator-login.md)),
+the data in Neon, and the pipeline plus the Watchlist Analyst on a GitHub Actions schedule. Step by step,
+including what to create in each console: **[docs/deploy.md](docs/deploy.md)**. The pieces: `Dockerfile`,
+`scripts/deploy_cloud_run.sh` (settings in the git-ignored `deploy/cloudrun.env.yaml`),
+`scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --hash-password` for the login.
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.

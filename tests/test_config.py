@@ -108,3 +108,11 @@ def test_llm_provider_selects_explicitly_and_ollama_needs_no_key():
 def test_bad_llm_settings_are_config_errors(env, match):
     with pytest.raises(ConfigError, match=match):
         Settings(env).llm_config()
+
+
+
+def test_db_sslmode_defaults_to_prefer_and_is_validated():
+    assert Settings(DB).db().sslmode == "prefer"
+    assert Settings({**DB, "DB_SSLMODE": "require"}).db().sslmode == "require"
+    with pytest.raises(ConfigError, match="DB_SSLMODE"):
+        Settings({**DB, "DB_SSLMODE": "yes please"}).db()

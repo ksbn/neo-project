@@ -1,0 +1,17 @@
+# Only what the image needs: pyproject.toml, README.md, openapi.yaml, src/
+.git
+.github
+.env
+.env.*
+venv
+.venv
+**/__pycache__
+**/*.pyc
+*.egg-info
+build
+briefings
+tests
+docs
+db
+scripts
+deploy
