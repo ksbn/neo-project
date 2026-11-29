@@ -158,7 +158,7 @@ main > * { min-width: 0; }
    One material for every small window (summary tiles, telemetry, proposal cards): a milky frosted squircle,
    lit from above (a soft white bloom at the top), a hairline light edge and a low, wide shadow. The fill is
    thin, so the background video reads through it. */
-.tile, .telemetry-card, .prop-card {
+.tile, .telemetry-card, .prop-card, .chart-wrap, .wl-item {
   position: relative; overflow: hidden; border-radius: var(--r-window); color: var(--text);
   background:
     radial-gradient(120% 60% at 50% -6%, rgba(255, 255, 255, 0.26), transparent 62%),
@@ -321,7 +321,7 @@ select { padding: 7px 14px; }
 @keyframes pop { from { transform: scale(0.85); opacity: 0; } }
 
 /* ---------------------------------------------------------------- approach map: a sky chart */
-.chart-wrap { margin: 0 0 14px; padding: 12px 14px 6px; border-radius: 20px; background: rgba(5, 9, 22, 0.35); border: 1px solid var(--line-soft); }
+.chart-wrap { margin: 0 0 14px; padding: 16px 20px 8px; border-radius: 30px; overflow: visible; }
 .chart-wrap figcaption { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 0.74rem; color: var(--muted); }
 .chart { height: 220px; position: relative; }
 .chart svg { width: 100%; height: 100%; display: block; user-select: none; }
@@ -372,9 +372,9 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .state.error .rid { font-family: var(--mono); font-size: 0.72rem; color: var(--faint); }
 
 /* ---------------------------------------------------------------- watchlist */
-.wl-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 10px 12px; border-radius: var(--r-tile); cursor: pointer;
-           background: var(--tile); border: 1px solid var(--line-soft); margin-bottom: 6px; transition: background 0.2s; }
-.wl-item:hover { background: var(--tile-hover); }
+.wl-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 12px 16px; border-radius: 22px; cursor: pointer;
+           margin-bottom: 8px; transition: transform 0.25s var(--ease), border-color 0.25s; }
+.wl-item:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.38); }
 .wl-item .meta { grid-column: 1 / -1; color: var(--muted); font-size: 0.74rem; }
 .prio { font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; align-self: start; }
 .prio-low { color: var(--muted); border: 1px solid var(--line); }
@@ -568,7 +568,7 @@ html.has-video .horizon, html.has-poster .horizon { display: none; }
 
 /* ---------------------------------------------------------------- the login page (ADR 0007) */
 .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
-.login-card { width: min(400px, 100%); display: grid; gap: 16px; padding: 32px 28px; border-radius: 28px; }
+.login-card { width: min(400px, 100%); display: grid; gap: 16px; padding: 34px 30px; border-radius: var(--r-window); }
 .login-card h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
 .login-card p { margin: -6px 0 4px; }
 .login-card input { width: 100%; }
