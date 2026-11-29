@@ -101,60 +101,134 @@ function setFilters(patch, { replace = false } = {}) {
 
 async function loadSummary() {
   const box = $("#kpis");
-  if (!box.children.length) box.append(...Array.from({ length: 5 }, () => el("div", { class: ["kpi", "skeleton"] })));
+  if (!box.children.length) box.append(...TILE_KINDS.map((k) => el("div", { class: ["tile", `t-${k}`, "skeleton"] })));
   try {
     const { data } = await api.summary();
     apiStatus(true, "API online");
     renderSummary(data);
   } catch (err) {
     apiStatus(false, err.status === 0 ? "API offline" : `API ${err.status}`);
-    clear(box, el("div", { class: "kpi", style: { gridColumn: "1 / -1" } }, errorState(err, loadSummary)));
+    clear(box, el("div", { class: "tile", style: { gridColumn: "1 / -1" } }, errorState(err, loadSummary)));
   }
+}
+
+// The summary as six glass windows (a bento): each one shows its figure as a picture, not only a number.
+const TILE_KINDS = ["threat", "trend", "fresh", "objects", "closest", "watched"];
+const ICONS = {
+  fresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
+  star: "m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z",
+};
+
+function tileHead(label, icon) {
+  return el("header", { class: "tile-head" },
+    icon && el("span", { class: "ic", "aria-hidden": "true" }, svg("svg", { viewBox: "0 0 24 24" }, svg("path", { d: ICONS[icon] }))),
+    el("h3", {}, label));
+}
+
+/** A big thin figure with its unit set small in mono caps beside it. */
+function figure(value, unit) {
+  return el("div", { class: "fig" }, el("span", { class: "fig-n" }, value), unit && el("span", { class: "unit" }, unit));
+}
+
+function threatTile(counts, total, worst) {
+  const alerted = SEVERITIES.reduce((n, k) => n + counts[k], 0);
+  const peak = Math.max(1, ...SEVERITIES.map((k) => counts[k]));
+  return el("article", { class: ["tile", "t-threat"], style: `--sev: ${worst ? `var(--${worst})` : "var(--ok)"}` },
+    el("p", { class: "story" }, alerted
+      ? `${alerted} of ${total.toLocaleString(LOCALE)} objects carry an alert. The worst level is ${worst}.`
+      : "No stored pass carries an alert."),
+    el("div", { class: "stems", role: "group", "aria-label": "Objects by alert level" },
+      SEVERITIES.map((k) => el("button", { type: "button", class: "stem", title: `Show ${k} and worse`,
+        style: `--h: ${(10 + 120 * Math.log1p(counts[k]) / Math.log1p(peak)).toFixed(1)}px; --c: var(--${k})`,
+        onclick: () => setFilters({ min_severity: k }) },
+        el("span", { class: "rod", "aria-hidden": "true" }), el("span", { class: "unit" }, `${k} ${counts[k]}`)))),
+    el("div", { class: "verdict" }, el("b", {}, worst ? worst[0].toUpperCase() + worst.slice(1) : "Quiet"),
+      el("span", {}, "threat picture")));
+}
+
+function trendTile(days) {
+  const rows = 7, step = 16, rowStep = 12, peak = Math.max(1, ...days.map((d) => d.count));
+  const width = days.length * step, height = rows * rowStep;
+  const columns = days.map((d, i) => {
+    const lit = d.count ? Math.max(1, Math.round((d.count / peak) * rows)) : 0;
+    const last = i === days.length - 1;
+    const g = svg("g", { class: "col" },
+      svg("title", {}, `${d.date}: ${d.count} approaches · click to filter`),
+      svg("rect", { x: i * step, y: 0, width: step, height, fill: "transparent" }),
+      Array.from({ length: rows }, (_, r) => svg("circle", {
+        cx: i * step + step / 2, cy: height - (r * rowStep + rowStep / 2),
+        r: last && r === lit - 1 ? 2.6 : 1.7, class: r < lit ? (last && r === lit - 1 ? "on top" : "on") : "off" })));
+    g.addEventListener("click", () => setFilters({ approach_from: d.date, approach_to: d.date }));
+    return g;
+  });
+  return el("article", { class: ["tile", "t-trend"] },
+    el("h3", { class: "centre" }, "Close approaches · last 14 days"),
+    figure(days.reduce((n, d) => n + d.count, 0).toLocaleString(LOCALE), "passes recorded"),
+    svg("svg", { class: "dots", viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Approaches per day, last 14 days" }, columns),
+    el("div", { class: "axis unit", "aria-hidden": "true" }, el("span", {}, "14 d ago"), el("span", {}, "today")));
+}
+
+function freshTile(s) {
+  const hours = s.last_sync_at ? (Date.now() - new Date(s.last_sync_at)) / 3_600_000 : null;
+  const tone = hours === null ? "var(--muted)" : hours < 12 ? "var(--ok)" : hours < 30 ? "var(--watch)" : "var(--critical)";
+  const ago = timeAgo(s.last_sync_at);
+  const [, value, unit] = (ago && /^(\d+)\s(.+)$/.exec(ago)) || [null, ago ?? "—", ago ? "" : "never synced"];
+  return el("article", { class: ["tile", "t-fresh"] }, tileHead("Data freshness", "fresh"),
+    el("div", { class: "tile-foot" }, figure(value, unit),
+      el("div", { class: "sub" }, el("i", { class: "led", style: { background: tone, color: tone } }),
+        s.latest_approach_date ? `Newest pass ${s.latest_approach_date}` : "No passes stored")));
+}
+
+function objectsTile(s) {
+  const share = s.total_objects ? s.hazardous_objects / s.total_objects : 0;
+  const hot = Math.round(share * 100);
+  const dots = Array.from({ length: 100 }, (_, i) =>
+    svg("circle", { cx: (i % 10) * 10 + 5, cy: Math.floor(i / 10) * 10 + 5, r: 2.1, class: i < hot ? "pha" : "on" }));
+  return el("button", { type: "button", class: ["tile", "t-objects"], title: "Show the potentially hazardous objects",
+    onclick: () => setFilters({ hazardous: true }) },
+    el("header", { class: "tile-head" }, el("h3", {}, "Objects tracked"), el("span", { class: "unit" }, s.total_objects.toLocaleString(LOCALE))),
+    svg("svg", { class: "grid100", viewBox: "0 0 100 100", role: "img",
+      "aria-label": `${s.hazardous_objects} of ${s.total_objects} objects are potentially hazardous` }, dots),
+    el("span", { class: "unit" }, `${hot}% potentially hazardous`));
+}
+
+/** Earth at the centre, rings at 1, 10 and 100 LD on a log scale, the closest pass as a dot. */
+function closestTile(c) {
+  const r = (v) => 12 + 58 * Math.min(1, Math.log10(Math.max(0.1, v) * 10) / Math.log10(2000));
+  const rings = [1, 10, 100].map((v) => svg("circle", { cx: 80, cy: 80, r: r(v), class: "rng" }));
+  let mark = [];
+  if (c) {
+    const a = (-38 * Math.PI) / 180, d = r(c.approach.miss_distance_ld);
+    const x = 80 + d * Math.cos(a), y = 80 + d * Math.sin(a);
+    mark = [svg("line", { x1: 80, y1: 80, x2: x, y2: y, class: "ray" }), svg("circle", { cx: x, cy: y, r: 5, class: "obj" })];
+  }
+  return el(c ? "button" : "article", { type: c ? "button" : undefined, class: ["tile", "t-closest"],
+    title: c ? `Track ${c.name} in the 3D viewport` : undefined, onclick: c ? () => viewport.track(c.neo_reference_id) : undefined },
+    tileHead("Closest recent pass"),
+    svg("svg", { class: "radar", viewBox: "0 0 160 160", "aria-hidden": "true" }, rings,
+      svg("circle", { cx: 80, cy: 80, r: 4, class: "earth" }), mark),
+    el("span", { class: "unit" }, c ? `${ld(c.approach.miss_distance_ld)} · ${c.name}` : "no passes stored yet"));
+}
+
+function watchedTile(s) {
+  return el("button", { type: "button", class: ["tile", "t-watched"], title: "Show the watched objects",
+    onclick: () => setFilters({ watched: true }) },
+    tileHead("Watchlist", "star"),
+    el("div", { class: "tile-foot" }, figure(s.watched_objects.toLocaleString(LOCALE), "objects"),
+      el("div", { class: "sub" }, s.watched_objects ? "Show them in the table" : "Nothing watched yet")));
 }
 
 function renderSummary(s) {
   if (!viewport.id) viewport.track(state.track ?? s.closest_approach?.neo_reference_id);
-  const counts = s.alert_counts, alerted = SEVERITIES.reduce((n, k) => n + counts[k], 0);
+  const counts = s.alert_counts;
   const worst = [...SEVERITIES].reverse().find((k) => counts[k] > 0) ?? null;
-  const days = s.approaches_per_day, peak = Math.max(1, ...days.map((d) => d.count));
-  const spark = svg("svg", { class: "spark", viewBox: `0 0 ${days.length * 10} 40`, preserveAspectRatio: "none",
-    role: "img", "aria-label": "Approaches per day, last 14 days" },
-    days.map((d, i) => {
-      const h = Math.max(1.5, (d.count / peak) * 36);
-      const bar = svg("rect", { x: i * 10 + 1, y: 40 - h, width: 8, height: h, rx: 1.5, fill: d.count ? "#8ec5ff" : "rgba(255,255,255,0.12)" },
-        svg("title", {}, `${d.date}: ${d.count} approaches · click to filter`));
-      bar.addEventListener("click", () => setFilters({ approach_from: d.date, approach_to: d.date }));
-      return bar;
-    }));
-  const sync = s.last_sync_at ? (Date.now() - new Date(s.last_sync_at)) / 3_600_000 : null;
-  const syncColor = sync === null ? "var(--muted)" : sync < 12 ? "var(--ok)" : sync < 30 ? "var(--watch)" : "var(--critical)";
-
   clear($("#kpis"),
-    el("div", { class: "kpi" }, el("h3", {}, "Threat picture"),
-      el("div", { class: "big", style: { color: worst ? `var(--${worst})` : "var(--ok)" } }, worst ? worst.toUpperCase() : "QUIET"),
-      el("div", { class: "sevbar", role: "group", "aria-label": "Objects by alert level" },
-        SEVERITIES.filter((k) => counts[k]).map((k) => el("button", { type: "button", title: `${counts[k]} ${k}: show ${k}+`,
-          style: { flex: counts[k], background: `var(--${k})`, color: `var(--${k})` }, onclick: () => setFilters({ min_severity: k }) }))),
-      el("div", { class: "sevlegend" }, SEVERITIES.map((k) => el("button", { type: "button", onclick: () => setFilters({ min_severity: k }) },
-        el("i", { style: { background: `var(--${k})`, color: `var(--${k})` } }), `${k} ${counts[k]}`)))),
-    el("div", { class: "kpi" }, el("h3", {}, "Objects tracked"),
-      el("div", { class: "big" }, s.total_objects.toLocaleString(LOCALE)),
-      el("div", { class: "sub" }, el("button", { class: "kpi-link", type: "button", onclick: () => setFilters({ hazardous: true }) },
-        `${s.hazardous_objects} potentially hazardous`), ` · ${alerted} alerted`),
-      el("div", { class: "sub" }, el("button", { class: "kpi-link", type: "button", onclick: () => setFilters({ watched: true }) },
-        `★ ${s.watched_objects} watched`))),
-    el("div", { class: "kpi" }, el("h3", {}, "Closest recent pass"),
-      s.closest_approach
-        ? [el("div", { class: "big" }, ld(s.closest_approach.approach.miss_distance_ld)),
-           el("div", { class: "sub" }, el("button", { class: "kpi-link", type: "button", onclick: () => viewport.track(s.closest_approach.neo_reference_id) },
-             s.closest_approach.name), ` · ${s.closest_approach.approach.date}`)]
-        : [el("div", { class: "big" }, na("—")), el("div", { class: "sub" }, "No passes stored yet")]),
-    el("div", { class: "kpi" }, el("h3", {}, "Approaches · 14 days"),
-      el("div", { class: "big" }, days.reduce((n, d) => n + d.count, 0)), spark),
-    el("div", { class: "kpi" }, el("h3", {}, "Data freshness"),
-      el("div", { class: "big", style: { color: syncColor } }, s.last_sync_at ? timeAgo(s.last_sync_at) : na("never synced")),
-      el("div", { class: "sub" }, s.latest_approach_date ? `Newest pass ${s.latest_approach_date}` : "No passes stored"),
-      el("div", { class: "sub" }, "Refreshes every minute")),
+    threatTile(counts, s.total_objects, worst),
+    trendTile(s.approaches_per_day),
+    freshTile(s),
+    objectsTile(s),
+    closestTile(s.closest_approach),
+    watchedTile(s),
   );
 }
 
