@@ -10,3 +10,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0003](0003-trajectory-endpoint-for-the-3d-viewport.md) | Trajectory endpoint for the 3D Space Viewport | Accepted |
 | [0004](0004-watchlist-analyst-proposals.md) | Watchlist Analyst proposals and human approval | Accepted |
 | [0005](0005-watchlist-analyst-investigation-agent.md) | The Watchlist Analyst becomes an investigation agent | Accepted |
+| [0006](0006-scheduled-watchlist-analyst-and-dismissed-proposals.md) | The Watchlist Analyst runs on a schedule; skips are stored as `dismissed` | Accepted |

@@ -297,9 +297,11 @@ paths:
         When a free LLM provider is configured and `use_llm` is true, an **investigation agent** (ADR 0005)
         is briefed on each shortlisted candidate (its details, orbit and MOID, predicted passes, and the
         operator's past decisions), can call read-only tools for more, and either proposes it, with a
-        reason, evidence, a suggested priority and alert threshold, or skips it with a reason (listed in
-        `skipped`, not stored). The agent can only act on the shortlist and can only create `pending` proposals. Its
-        steps are kept in each proposal's `trace`. If the provider is not configured, rate-limited, times
+        reason, evidence, a suggested priority and alert threshold, or skips it with a reason. A skip is
+        stored as a `dismissed` proposal (ADR 0006) and listed in `skipped`, so the agent is not asked about
+        the same pass again; the operator can still approve or reject it. The agent can only act on the
+        shortlist and can only create `pending` or `dismissed` proposals. Its steps are kept in each
+        proposal's `trace`. If the provider is not configured, rate-limited, times
         out, answers outside the schema or runs out of its step budget, the candidates it did not decide
         get deterministic proposals and `fallback_used` says why.
 
@@ -341,7 +343,8 @@ paths:
         The only way a proposal reaches the watchlist. Idempotent twice over: approving an
         already-approved proposal returns its entry with `200`; an object already on the watchlist is
         linked, not duplicated; and an `Idempotency-Key` retry replays the original response. A
-        rejected proposal cannot be approved (`409 INVALID_TRANSITION`).
+        `dismissed` proposal can be approved too: the operator overrules the agent. A rejected proposal
+        cannot be approved (`409 INVALID_TRANSITION`).
       parameters:
         - $ref: '#/components/parameters/ProposalId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -402,7 +405,7 @@ paths:
       operationId: rejectWatchlistProposal
       summary: Reject a proposal
       description: |
-        Marks a pending proposal as rejected; rejecting it again returns it unchanged. An approved
+        Marks a pending or `dismissed` proposal as rejected; rejecting it again returns it unchanged. An approved
         proposal cannot be rejected (`409 INVALID_TRANSITION`); remove the watchlist entry instead.
         The same pass is never proposed again.
       parameters:
@@ -1015,8 +1018,11 @@ components:
           description: The approved proposal this entry came from; `null` when it was added directly. Added by ADR 0004.
     ProposalStatus:
       type: string
-      description: '`pending` until an operator decides; `approved` objects are on the watchlist.'
-      enum: [pending, approved, rejected]
+      description: |
+        `pending` until an operator decides; `approved` objects are on the watchlist; `rejected` by the
+        operator. `dismissed`: the investigation agent decided it is not worth watching (ADR 0006); the
+        operator can still approve or reject it, and the same pass is not analysed again.
+      enum: [pending, approved, rejected, dismissed]
     ProposalTrigger:
       type: string
       description: |
@@ -1224,8 +1230,8 @@ components:
           description: How many times the agent called the model in this run; 0 without the agent.
         skipped:
           type: array
-          description: Candidates the agent looked into and decided not to propose. Not stored, so a later run
-            looks at them again.
+          description: Candidates the agent looked into and decided not to propose in this run. Each is
+            stored as a `dismissed` proposal, so later runs don't ask the agent about the same pass again.
           items:
             $ref: '#/components/schemas/SkippedCandidate'
         proposals:
