@@ -341,3 +341,28 @@ def test_the_trace_summarises_decisions_in_plain_words(seeded):
     body = client_for(seeded, ScriptedChat(policy)).post(ANALYZE, json={}).json()
     assert by_ref(body)[NEAR]["trace"][-1]["result"] == "high priority, alert at 1.5 LD"
     assert by_ref(body)[ZOOZVE]["trace"][-1]["result"] == "medium priority"
+
+
+def test_a_proposal_without_an_action_is_a_proposal(seeded):
+    """Models often leave out "action" when proposing (seen live on Groq); skipping must be explicit."""
+    def policy(turn_no: int, ids: list[str], _m: list[dict[str, Any]]) -> Calls | str:
+        if turn_no == 0:
+            items = [{k: v for k, v in item(i, priority="high").items() if k != "action"} for i in ids]
+            return [decide(*items)]
+        return "done"
+
+    body = client_for(seeded, ScriptedChat(policy)).post(ANALYZE, json={}).json()
+    assert body["created"] == 3 and {p["suggested_priority"] for p in body["proposals"]} == {"high"}
+
+
+def test_providers_get_a_lenient_schema_and_our_code_stays_strict():
+    """Providers reject a whole reply that breaks the schema they were sent (HTTP 400 tool_use_failed); the
+    limits are enforced per item by our validator instead, which the model can correct."""
+    from planetary_defense.application.analyst_agent import TOOLS
+
+    sent = json.dumps(TOOLS)
+    for keyword in ("maxLength", "minLength", "maxItems", "minimum", "maximum", "exclusiveMinimum", "pattern"):
+        assert f'"{keyword}"' not in sent, keyword
+    decide_items = next(t for t in TOOLS if t["function"]["name"] == "decide")["function"]["parameters"][
+        "properties"]["decisions"]["items"]
+    assert decide_items["required"] == ["neo_reference_id"]

@@ -137,10 +137,29 @@ def test_a_client_error_is_not_retried_and_the_key_never_leaks(status):
 
 @responses.activate
 def test_a_short_provider_error_code_is_reported_but_not_its_message():
-    responses.post(GROQ, status=400, json={"error": {"code": "tool_use_failed", "message": "free text " + SECRET}})
+    responses.post(GROQ, status=400, json={"error": {"code": "context_length_exceeded", "message": "text " + SECRET}})
     with pytest.raises(LlmUnavailable) as info:
         client("groq").chat(MESSAGES, TOOLS)
-    assert str(info.value) == "groq rejected the request (HTTP 400: tool_use_failed)"
+    assert str(info.value) == "groq rejected the request (HTTP 400: context_length_exceeded)"
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_a_malformed_tool_call_is_regenerated():
+    """Groq rejects a tool call that doesn't match the schema (tool_use_failed); a new attempt usually works."""
+    responses.post(GROQ, status=400, json={"error": {"code": "tool_use_failed", "failed_generation": "{...}"}})
+    responses.post(GROQ, json=tool_calls(("c1", "decide", '{"decisions": []}')))
+    sleeps: list[float] = []
+    turn = client("groq", sleeps=sleeps).chat(MESSAGES, TOOLS)
+    assert turn.tool_calls[0].name == "decide" and len(responses.calls) == 2 and sleeps == [1.0]
+
+
+@responses.activate
+def test_repeated_malformed_tool_calls_are_reported():
+    for _ in range(3):
+        responses.post(GROQ, status=400, json={"error": {"code": "tool_use_failed"}})
+    with pytest.raises(LlmUnavailable, match="groq could not produce a valid tool call"):
+        client("groq", max_retries=2).chat(MESSAGES, TOOLS)
 
 
 @pytest.mark.parametrize("payload", [{"choices": []}, {"unexpected": True}, [1, 2], text("   "),
