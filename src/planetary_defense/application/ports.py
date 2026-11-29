@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Protocol
+from typing import Any, Protocol
 
 from planetary_defense.domain.catalog import (
     IdempotencyClaim,
@@ -155,9 +155,30 @@ class WatchlistStore(Protocol):
         ...
 
 
-class LlmClient(Protocol):
-    """A language model that answers with JSON text. Implementations: infrastructure/llm.py (OpenRouter,
-    Gemini, Groq, Ollama) and test fakes. Raises LlmUnavailable on any failure."""
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool the model asked to call; ``arguments`` is the model's raw JSON text (validated by the caller)."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One model reply: text and/or tool calls, plus the assistant message to append to the conversation."""
+
+    content: str | None
+    tool_calls: tuple[ToolCall, ...]
+    message: dict[str, Any]
+
+
+class ChatClient(Protocol):
+    """A chat model with tool calling, in the OpenAI-compatible message format (ADR 0005).
+
+    Implementations: infrastructure/llm.py (OpenRouter, Gemini, Groq, Ollama) and test fakes.
+    Raises LlmUnavailable on any failure (unreachable, rate-limited after retries, rejected, malformed).
+    """
 
     @property
     def provider(self) -> Provider: ...
@@ -165,7 +186,7 @@ class LlmClient(Protocol):
     @property
     def model(self) -> str: ...
 
-    def complete_json(self, system: str, user: str) -> str: ...
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ChatTurn: ...
 
 
 @dataclass(frozen=True)

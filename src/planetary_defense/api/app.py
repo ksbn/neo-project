@@ -40,6 +40,7 @@ from planetary_defense.api.schemas import (
     ObjectSummary,
     Pagination,
     SeverityName,
+    SkippedOut,
     SummaryOut,
     TrajectoryOut,
     WatchlistEntryCreate,
@@ -50,7 +51,7 @@ from planetary_defense.api.schemas import (
 )
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.enrich_orbit import DEFAULT_MAX_AGE
-from planetary_defense.application.ports import LlmClient, OrbitSource
+from planetary_defense.application.ports import ChatClient, OrbitSource
 from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
 from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
@@ -94,14 +95,14 @@ def create_app(
     today: Callable[[], date] = date.today,
     open_orbit_source: OrbitSourceFactory | None = None,
     orbit_max_age: timedelta = DEFAULT_MAX_AGE,
-    llm: LlmClient | None = None,
+    llm: ChatClient | None = None,
     llm_missing_reason: str = "no LLM provider is configured",
     thresholds: AlertThresholds | None = None,
 ) -> FastAPI:
     """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only.
 
-    ``llm``: the free provider that writes the Watchlist Analyst's reasons; None = rule-based reasons only
-    (``llm_missing_reason`` says why in every analysis result).
+    ``llm``: the free provider the Watchlist Analyst's investigation agent runs on (ADR 0005); None = rule-based
+    proposals only (``llm_missing_reason`` says why in every analysis result).
     """
     rules = default_rules(thresholds)
     criteria = ProposalCriteria.from_thresholds(thresholds or AlertThresholds())
@@ -157,8 +158,10 @@ def create_app(
 
     def analyst() -> Iterator[WatchlistAnalyst]:
         with open_connection() as conn:
-            yield WatchlistAnalyst(ObjectRepository(conn), OrbitRepository(conn), ProposalRepository(conn), rules,
-                                   criteria, llm=llm, llm_missing_reason=llm_missing_reason)
+            objects, orbits = ObjectRepository(conn), OrbitRepository(conn)
+            catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn))
+            yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn), rules, criteria,
+                                   inspect=catalog.get_object, chat=llm, chat_missing_reason=llm_missing_reason)
 
     def client_of(request: Request) -> str:
         return request.client.host if request.client else "unknown"
@@ -287,7 +290,9 @@ def create_app(
         result = AnalysisResultOut(
             candidates=out.candidates, created=out.created, updated=out.updated, unchanged=out.unchanged,
             source=out.source, provider=out.provider, model=out.model,
-            fallback_used=out.fallback_used, fallback_reason=out.fallback_reason,
+            fallback_used=out.fallback_used, fallback_reason=out.fallback_reason, agent_turns=out.agent_turns,
+            skipped=[SkippedOut(neo_reference_id=s.neo_reference_id, name=s.name, reason=s.reason)
+                     for s in out.skipped],
             proposals=[WatchlistProposalOut.of(p) for p in out.proposals])
         return JSONResponse(result.model_dump(mode="json"))
 
@@ -392,7 +397,7 @@ def main() -> None:  # pragma: no cover - starts a server
         open_orbit_source = nasa_orbit_source
 
     # The Watchlist Analyst's free LLM provider (ADR 0004); without one, the rules write the reasons.
-    llm: LlmClient | None = None
+    llm: ChatClient | None = None
     llm_missing_reason = "no LLM provider is configured"
     try:
         llm_config = settings.llm_config()
@@ -404,7 +409,7 @@ def main() -> None:  # pragma: no cover - starts a server
             from planetary_defense.infrastructure.llm import HttpLlmClient
 
             llm = HttpLlmClient(llm_config)
-            logging.getLogger(__name__).info("Watchlist Analyst reasons by %s (%s)", llm.provider, llm.model)
+            logging.getLogger(__name__).info("Watchlist Analyst agent runs on %s (%s)", llm.provider, llm.model)
 
     uvicorn.run(create_app(open_connection, open_orbit_source=open_orbit_source,
                            orbit_max_age=settings.orbit_cache_max_age(), llm=llm,

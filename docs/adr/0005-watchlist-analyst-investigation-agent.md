@@ -23,22 +23,29 @@ Code or a paid model at runtime (free providers such as Groq's free tier), and r
 
 * **A tool-using agent investigates the rules' shortlist.** The rules still select and rank candidates
   (they are cheap, deterministic and tested); the first `max_proposals` new or refreshable ones are
-  handed to the agent. For each it can call read-only tools and must end with exactly one decision:
+  handed to the agent, which must end with exactly one decision per candidate.
+* **Briefing first, then tools, then one batch decision.** Free tiers limit tokens per minute (Groq:
+  8,000 for `openai/gpt-oss-120b`) and every model turn resends the conversation. A first version that
+  had the model fetch everything itself made one tool call per turn, about three turns per candidate,
+  and hit the limit after six turns without deciding anything. So the code gathers the obvious facts
+  into the first message (recorded in the trace as `"by": "briefing"` steps), the model calls tools only
+  to dig deeper, and decides all candidates in one call. A live run on four candidates took one turn,
+  2.4 s and about 2,400 tokens.
 
-  | Tool | Returns |
+  | Tool / step | What it is |
   |---|---|
-  | `get_object(neo_reference_id)` | size, hazard and Sentry flags, orbit class and MOID, recent recorded passes, alerts |
-  | `upcoming_passes(neo_reference_id, years)` | predicted passes from the cached JPL orbit (up to 50 years) |
-  | `past_decisions()` | the operator's latest approvals and rejections, with their triggers and distances |
-  | `propose(neo_reference_id, priority, alert_threshold_ld, reason, evidence)` | creates a **pending** proposal |
-  | `skip(neo_reference_id, reason)` | records that it is not worth watching (in the response only) |
+  | `past_decisions` (briefing) | the operator's latest approvals and rejections, with triggers and distances |
+  | `get_object(neo_reference_id)` | size, hazard and Sentry flags, orbit class and MOID, recent passes, alerts |
+  | `upcoming_passes(neo_reference_id, years)` | predicted passes from the cached JPL orbit (briefing: 10 years; up to 50) |
+  | `decide(decisions[])` | per candidate `propose` (reason, evidence, priority, alert threshold) or `skip` (reason); each item is validated alone and stored in the trace as a `propose` or `skip` step |
 
 * **The code is the guard, not the prompt.** Every tool call is validated with a strict schema: only
   shortlisted IDs, one decision per candidate, priority from the enum, threshold in (0, 100] LD, reason
   20–400 characters, at most 5 evidence items. Invalid calls get an error result the model can correct,
   and count against the budget. `propose` can only create `pending` proposals; there is no tool that
-  approves, rejects or touches the watchlist. Tool results are data from our own database.
-* **Bounded:** at most 10 model turns and 40 tool calls per run, plus the client's timeouts and bounded
+  approves, rejects or touches the watchlist. Tool results are data from our own database; NASA's
+  object names are the only free text in them, and the prompt treats all of it as data.
+* **Bounded:** at most 6 model turns and 40 tool calls per run, plus the client's timeouts and bounded
   retries. Candidates the agent did not decide in budget, and every candidate when the first call
   fails, get the ADR 0004 rule-based proposal; `fallback_used`/`fallback_reason` say so.
 * **Explainable:** each proposal stores its `trace` (tool, arguments, a short result summary) and the
@@ -54,8 +61,9 @@ Code or a paid model at runtime (free providers such as Groq's free tier), and r
 
 ## Consequences
 
-* With Groq's free tier (`llama-3.3-70b-versatile` recommended for tool use), a run of up to 10 candidates
-  costs at most 10 requests; free-tier rate limits are handled by `Retry-After` and the rule fallback.
+* On Groq's free tier, `openai/gpt-oss-120b` is recommended (Groq has retired the Llama models;
+  `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` also call tools). A typical run is one or two requests;
+  rate limits are handled by `Retry-After` and the rule fallback.
 * Proposals can now differ by run for the same data (the model decides), but never in what the agent may
   touch; tests pin the behaviour with a scripted fake model.
 * Small models may make more invalid tool calls; they cost budget, then fall back to rules.

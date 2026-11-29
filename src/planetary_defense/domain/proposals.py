@@ -20,7 +20,8 @@ from planetary_defense.domain.models import Severity
 
 Trigger = Literal["close_pass", "hazardous_close_pass", "fast_close_pass", "large_object"]
 ApproachKind = Literal["recorded", "predicted"]
-ReasonSource = Literal["llm", "rules"]
+ReasonSource = Literal["agent", "llm", "rules"]  # llm: reason-only proposals made before ADR 0005
+PriorityName = Literal["low", "medium", "high", "critical"]
 Provider = Literal["openrouter", "gemini", "groq", "ollama"]
 
 #: How strongly each trigger argues for watching (highest first in the ranking).
@@ -139,11 +140,28 @@ def rule_reason(c: Candidate) -> str:
 
 
 @dataclass(frozen=True)
+class AgentStep:
+    """One tool call of the investigation agent (ADR 0005), as stored in a proposal's trace."""
+
+    tool: str
+    arguments: dict[str, Any]
+    result: str  # a short summary, at most 500 characters
+
+    def to_json(self) -> dict[str, Any]:
+        return {"tool": self.tool, "arguments": self.arguments, "result": self.result[:500]}
+
+
+@dataclass(frozen=True)
 class Reason:
+    """Who decided and explained a proposal: the agent (with suggestions and a trace), or the rules."""
+
     text: str
     source: ReasonSource
     provider: Provider | None = None
     model: str | None = None
+    suggested_priority: PriorityName | None = None
+    suggested_alert_threshold_ld: float | None = None
+    trace: tuple[AgentStep, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,6 +175,9 @@ class WatchlistProposal:
     source: ReasonSource
     provider: Provider | None
     model: str | None
+    suggested_priority: PriorityName | None
+    suggested_alert_threshold_ld: float | None
+    trace: list[dict[str, Any]]
     created_at: datetime
     updated_at: datetime
     decided_at: datetime | None

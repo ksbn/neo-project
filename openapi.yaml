@@ -295,10 +295,10 @@ paths:
         proposed for the same pass, and writes one `pending` proposal per object.
 
         When a free LLM provider is configured and `use_llm` is true, an **investigation agent** (ADR 0005)
-        looks into each shortlisted candidate with read-only tools (the object's details, its predicted
-        passes, the operator's past decisions) and either proposes it, with a reason, evidence, a
-        suggested priority and alert threshold, or skips it with a reason (listed in `skipped`, not
-        stored). The agent can only act on the shortlist and can only create `pending` proposals. Its
+        is briefed on each shortlisted candidate (its details, orbit and MOID, predicted passes, and the
+        operator's past decisions), can call read-only tools for more, and either proposes it, with a
+        reason, evidence, a suggested priority and alert threshold, or skips it with a reason (listed in
+        `skipped`, not stored). The agent can only act on the shortlist and can only create `pending` proposals. Its
         steps are kept in each proposal's `trace`. If the provider is not configured, rate-limited, times
         out, answers outside the schema or runs out of its step budget, the candidates it did not decide
         get deterministic proposals and `fallback_used` says why.
@@ -1076,7 +1076,10 @@ components:
           enum: [get_object, upcoming_passes, past_decisions, propose, skip]
         arguments:
           type: object
-          description: The arguments the agent called the tool with.
+          description: |
+            The arguments of the step. `"by": "briefing"` marks the facts the code gathered for the agent
+            before its first turn; other steps are the agent's own calls and decisions (for `propose`, its
+            `reason`, `priority`, `alert_threshold_ld` and `evidence`).
         result:
           type: string
           maxLength: 500

@@ -1,39 +1,37 @@
-"""The Watchlist Analyst (ADR 0004): propose objects to watch; never watch them without approval.
+"""The Watchlist Analyst (ADR 0004, ADR 0005): propose objects to watch; never watch them without approval.
 
 1. **Select** candidates with the deterministic rules in :mod:`domain.proposals`: recorded passes of
    the last 30 days and predicted passes within the horizon, one (strongest) pass per object,
    skipping objects already watched.
 2. **Deduplicate** against stored proposals: a pass that was already proposed is never proposed
    again; a newer qualifying pass refreshes the object's pending proposal.
-3. **Explain** the new or refreshed ones: a free LLM provider writes the reasons when configured,
-   validated against a strict schema; anything else (no provider, rate limit, timeout, invalid
-   JSON, a skipped candidate) gets the deterministic reason, and the result says so.
+3. **Investigate** the first ``max_proposals`` new or refreshable candidates with the agent
+   (:mod:`application.analyst_agent`) when a free LLM provider is configured: it proposes each one,
+   with a reason, evidence, suggested priority and threshold, or skips it. Candidates it did not
+   decide (no provider, rate limit, timeout, budget) get the deterministic rule proposal, and the
+   result says so.
 4. **Store** them as ``pending``. Only :meth:`approve` adds to the watchlist.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
+from planetary_defense.application.analyst_agent import AgentOutcome, Investigator
 from planetary_defense.application.dashboard_service import score_upcoming
 from planetary_defense.application.ports import (
     ApprovalOutcome,
-    LlmClient,
+    ChatClient,
     ObjectReader,
     ProposalStore,
     UpcomingReader,
 )
 from planetary_defense.domain.anomaly_rules import Rule
-from planetary_defense.domain.catalog import IdempotencyClaim, ObjectQuery
-from planetary_defense.domain.errors import LlmUnavailable
+from planetary_defense.domain.catalog import IdempotencyClaim, ObjectDetail, ObjectQuery
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import (
     ApprovalChoice,
@@ -55,40 +53,12 @@ RECENT_DAYS: Final = 30
 MAX_RECORDED: Final = 100
 APPROVE_SCOPE: Final = "POST /watchlist-proposals/{proposal_id}/approve"
 
-SYSTEM_PROMPT: Final = """\
-You help the operator of a planetary-defense control room decide which near-Earth objects to put on \
-their watchlist. For each candidate below, write a reason of one or two plain sentences (20 to 400 \
-characters) explaining why it is worth watching, using only that candidate's numbers. Distances are in \
-lunar distances (LD; 1 LD is the Moon's distance). Do not invent facts, objects or dates, and do not \
-add or remove candidates.
 
-Answer with JSON only, exactly in this shape:
-{"proposals": [{"neo_reference_id": "<id from the input>", "reason": "<one or two sentences>"}]}\
-"""
-
-
-class _LlmItem(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+@dataclass(frozen=True)
+class Skipped:
     neo_reference_id: str
-    reason: str = Field(min_length=20, max_length=400)
-
-
-class _LlmAnswer(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    proposals: list[_LlmItem]
-
-
-_FENCE: Final = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$")
-
-
-def parse_reasons(text: str, wanted: Iterable[str]) -> dict[str, str]:
-    """Validated reasons by object ID; IDs the model invented are ignored. Raises LlmUnavailable."""
-    try:
-        answer = _LlmAnswer.model_validate(json.loads(_FENCE.sub("", text)))
-    except (json.JSONDecodeError, ValidationError) as exc:
-        raise LlmUnavailable("the LLM's answer did not match the required JSON schema") from exc
-    wanted = set(wanted)
-    return {i.neo_reference_id: " ".join(i.reason.split()) for i in answer.proposals if i.neo_reference_id in wanted}
+    name: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -102,6 +72,8 @@ class AnalysisOutcome:
     model: str | None
     fallback_used: bool
     fallback_reason: str | None
+    agent_turns: int = 0
+    skipped: list[Skipped] = field(default_factory=list)
     proposals: list[WatchlistProposal] = field(default_factory=list)
 
 
@@ -114,12 +86,14 @@ class WatchlistAnalyst:
         rules: Iterable[Rule],
         criteria: ProposalCriteria,
         *,
-        llm: LlmClient | None = None,
-        llm_missing_reason: str = "no LLM provider is configured",
+        inspect: Callable[[str], ObjectDetail] | None = None,
+        chat: ChatClient | None = None,
+        chat_missing_reason: str = "no LLM provider is configured",
     ) -> None:
+        """``inspect`` reads one object for the agent's tools (CatalogService.get_object); the agent needs it."""
         self._objects, self._upcoming, self._store = objects, upcoming, store
         self._rules, self._criteria = tuple(rules), criteria
-        self._llm, self._llm_missing_reason = llm, llm_missing_reason
+        self._inspect, self._chat, self._chat_missing_reason = inspect, chat, chat_missing_reason
 
     # ------------------------------------------------------------------ selection
 
@@ -171,12 +145,24 @@ class WatchlistAnalyst:
             else:
                 new.append(cand)
         chosen = sorted(new + refresh, key=lambda c: c.rank)[:max_proposals]
-        reasons, source, provider, model, fallback_reason = self._reasons(chosen, use_llm)
+
+        agent = self._investigate(chosen, today) if chosen and use_llm and self._chat and self._inspect else None
+        reasons: dict[str, Reason] = {}
+        for cand in chosen:
+            decision = agent.decisions.get(cand.neo_reference_id) if agent else None
+            if decision is not None and self._chat is not None:
+                reasons[cand.neo_reference_id] = Reason(
+                    decision.reason, "agent", self._chat.provider, self._chat.model, decision.priority,
+                    decision.alert_threshold_ld, agent.trace_of(cand.neo_reference_id) if agent else ())
+            elif not (agent and cand.neo_reference_id in agent.skipped):
+                reasons[cand.neo_reference_id] = Reason(rule_reason(cand), "rules")
 
         written: list[WatchlistProposal] = []
         created = updated = 0
         for cand in chosen:
-            reason = reasons[cand.neo_reference_id]
+            reason = reasons.get(cand.neo_reference_id)
+            if reason is None:
+                continue  # the agent skipped it
             if cand in refresh:
                 proposal = self._store.refresh(cand, reason)
                 updated += proposal is not None
@@ -187,32 +173,41 @@ class WatchlistAnalyst:
                 unchanged += 1  # a concurrent run got there first
             else:
                 written.append(proposal)
-        return AnalysisOutcome(len(candidates), created, updated, unchanged, source, provider, model,
-                               fallback_reason is not None, fallback_reason, written)
 
-    def _reasons(self, chosen: list[Candidate], use_llm: bool
-                 ) -> tuple[dict[str, Reason], ReasonSource, Provider | None, str | None, str | None]:
-        """Reasons for each chosen candidate, and (source, provider, model, fallback_reason)."""
-        rules = {c.neo_reference_id: Reason(rule_reason(c), "rules") for c in chosen}
+        skipped = [Skipped(c.neo_reference_id, c.name, agent.skipped[c.neo_reference_id])
+                   for c in chosen if agent and c.neo_reference_id in agent.skipped]
+        by_rules = sum(r.source == "rules" for r in reasons.values())
+        source: ReasonSource = "agent" if agent and (agent.decisions or agent.skipped) else "rules"
+        fallback = self._fallback_reason(chosen, use_llm, agent, by_rules)
+        return AnalysisOutcome(
+            len(candidates), created, updated, unchanged, source,
+            self._chat.provider if source == "agent" and self._chat else None,
+            self._chat.model if source == "agent" and self._chat else None,
+            fallback is not None, fallback, agent.turns if agent else 0, skipped, written)
+
+    def _investigate(self, chosen: list[Candidate], today: date) -> AgentOutcome:
+        assert self._chat is not None and self._inspect is not None
+        return Investigator(self._chat, self._inspect, self._past_decisions, today).run(chosen)
+
+    def _past_decisions(self, limit: int) -> list[WatchlistProposal]:
+        approved, _ = self._store.proposals(ProposalStatus.APPROVED, limit, 0)
+        rejected, _ = self._store.proposals(ProposalStatus.REJECTED, limit, 0)
+        decided = sorted(approved + rejected, key=lambda p: p.decided_at or p.updated_at, reverse=True)
+        return decided[:limit]
+
+    def _fallback_reason(self, chosen: list[Candidate], use_llm: bool, agent: AgentOutcome | None,
+                         by_rules: int) -> str | None:
+        """Why the rules decided some candidates although the agent was asked for; None if they didn't."""
         if not chosen or not use_llm:
-            return rules, "rules", None, None, None
-        if self._llm is None:
-            return rules, "rules", None, None, self._llm_missing_reason
-        llm = self._llm
-        payload = json.dumps({"candidates": [{"neo_reference_id": c.neo_reference_id, "name": c.name,
-                                              **c.metrics()} for c in chosen]}, ensure_ascii=False)
-        try:
-            written = parse_reasons(llm.complete_json(SYSTEM_PROMPT, payload), rules)
-        except LlmUnavailable as exc:
-            logger.warning("Watchlist Analyst falls back to rule-based reasons: %s", exc)
-            return rules, "rules", None, None, str(exc)
-        if not written:
-            return rules, "rules", None, None, f"{llm.provider} returned no usable reasons"
-        merged = {ref: Reason(written[ref], "llm", llm.provider, llm.model) if ref in written else r
-                  for ref, r in rules.items()}
-        missing = len(rules) - len(written)
-        note = f"{llm.provider} skipped {missing} candidate(s); the rules wrote those reasons" if missing else None
-        return merged, "llm", llm.provider, llm.model, note
+            return None
+        if self._chat is None or self._inspect is None:
+            return self._chat_missing_reason
+        if agent is None or by_rules == 0:
+            return None
+        why = agent.failure or "the agent did not decide them"
+        if not agent.decisions and not agent.skipped:
+            return why
+        return f"{why}; the rules decided {by_rules} candidate(s)"
 
     # ------------------------------------------------------------------ decisions
 
