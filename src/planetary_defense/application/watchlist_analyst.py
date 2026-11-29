@@ -23,7 +23,6 @@ from datetime import date, timedelta
 from typing import Final
 
 from planetary_defense.application.analyst_agent import AgentOutcome, Investigator
-from planetary_defense.application.dashboard_service import score_upcoming
 from planetary_defense.application.ports import (
     ApprovalOutcome,
     ChatClient,
@@ -31,6 +30,7 @@ from planetary_defense.application.ports import (
     ProposalStore,
     UpcomingReader,
 )
+from planetary_defense.application.upcoming import score_upcoming
 from planetary_defense.domain.anomaly_rules import Rule
 from planetary_defense.domain.catalog import IdempotencyClaim, ObjectDetail, ObjectQuery
 from planetary_defense.domain.models import Severity

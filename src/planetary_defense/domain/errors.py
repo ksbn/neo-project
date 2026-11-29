@@ -8,9 +8,9 @@ Entry points catch only ``NeoError``; anything else is a bug and is allowed to
 crash with a traceback.
 
 How an error is *presented* is decided at each edge, not here:
-``cli.CLI_OUTCOMES`` (exit code + log label) and
-``ui.messages.describe`` (dashboard text). Both resolve by walking the class's
-MRO, so a new subclass is presented like its nearest mapped parent.
+``cli.CLI_OUTCOMES`` (exit code + log label) and ``api.errors.API_OUTCOMES``
+(HTTP status + ErrorResponse code). Both resolve by walking the class's MRO, so a
+new subclass is presented like its nearest mapped parent.
 """
 
 from __future__ import annotations

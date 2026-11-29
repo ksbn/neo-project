@@ -1,0 +1,61 @@
+"""The deployment kit (docs/deploy.md, ADR 0007): properties that keep the deployed app private and safe."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(path: str) -> str:
+    return (ROOT / path).read_text()
+
+
+def test_the_image_always_needs_the_login_and_does_not_run_as_root():
+    dockerfile = read("Dockerfile")
+    assert "AUTH_REQUIRED=true" in dockerfile          # fails closed without AUTH_PASSWORD_HASH
+    assert re.search(r"^USER astraea$", dockerfile, re.M)
+    assert '--host 0.0.0.0 --port \\"${PORT}\\"' in dockerfile and "FORWARDED_ALLOW_IPS=*" in dockerfile
+
+
+def test_secrets_never_reach_the_image_or_git():
+    ignored = read(".dockerignore").split()
+    for path in (".env", ".env.*", ".git", "venv", "deploy", "tests"):
+        assert path in ignored, path
+    gitignore = read(".gitignore").splitlines()
+    for path in (".env", "deploy/cloudrun.env.yaml", ".taste-skill/"):
+        assert path in gitignore, path
+
+
+def test_the_settings_template_holds_no_secrets():
+    template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
+    for key in ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET"):
+        assert template[key] == "", key
+    assert template["DB_SSLMODE"] == "require"
+
+
+def test_the_deploy_script_keeps_cost_and_exposure_bounded():
+    script = read("scripts/deploy_cloud_run.sh")
+    for flag in ("--min-instances 0", "--max-instances 1", "--env-vars-file", "--allow-unauthenticated"):
+        assert flag in script, flag
+    assert "AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET" in script  # refuses to deploy with empty login values
+
+
+def test_the_scheduled_run_is_off_until_deployed_and_never_prints_the_database_url():
+    workflow = yaml.safe_load(read(".github/workflows/scheduled-run.yml"))
+    job = workflow["jobs"]["run"]
+    assert job["if"] == "vars.DEPLOYED == 'true'"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert job["env"]["DB_SSLMODE"] == "require" and job["env"]["DB_PASSWORD"] == "${{ secrets.DB_PASSWORD }}"
+    steps = "\n".join(str(s.get("run", "")) for s in job["steps"])
+    assert 'echo "::add-mask::$DATABASE_URL"' in steps
+    assert "neo-pipeline --start" in steps and "neo-analyst --print --no-notify" in steps
+
+
+def test_the_neon_copy_never_overwrites_and_never_echoes_the_url():
+    script = read("scripts/copy_db_to_neon.sh")
+    assert "already has $existing tables" in script and "exit 3" in script
+    assert "-e NEON_URL" in script and 'echo "$NEON_URL"' not in script and "set -x" not in script

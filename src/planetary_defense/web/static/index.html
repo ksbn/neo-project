@@ -29,6 +29,7 @@
     <div class="topbar-right">
       <span id="api-status" class="pill" role="status">connecting…</span>
       <span id="clock" class="pill mono" aria-label="UTC time"></span>
+      <button id="sign-out" class="btn small ghost" type="button" hidden>Sign out</button>
     </div>
   </header>
 
@@ -121,8 +122,14 @@
 
         <figure class="chart-wrap">
           <figcaption>
-            <span>Approach map: miss distance against pass date, newest 100 matching objects</span>
-            <span class="muted">drag across dates to filter · hover or click a dot</span>
+            <div>
+              <h3 class="chart-title">Approach map</h3>
+              <p id="chart-story" class="chart-story" aria-live="polite"></p>
+            </div>
+            <div class="chart-meta">
+              <span class="unit">miss distance · pass date · newest 100</span>
+              <span class="unit faint">drag across dates to filter</span>
+            </div>
           </figcaption>
           <div id="chart" class="chart"></div>
         </figure>

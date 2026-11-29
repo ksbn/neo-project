@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "planetary-defense"
 version = "0.1.0"
-description = "NASA NeoWs pipeline and Planetary Defense Control Room dashboard"
+description = "NASA NeoWs pipeline, REST API and Planetary Defense dashboard"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -13,8 +13,6 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "python-dotenv>=1.0,<2",
     "pydantic>=2.7,<3",
-    "streamlit>=1.40,<2",
-    "pandas>=2.0,<4",
     "fastapi>=0.165,<1",
     "uvicorn>=0.54,<1",
     "anthropic>=2.14,<3",  # the briefing agent (agents/)
@@ -47,7 +45,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # The 3D viewport's HTML template and scene script ship with the package.
-"planetary_defense.ui.components.orbital_3d" = ["frontend/*.html", "frontend/*.js"]
+"planetary_defense.web.viewport" = ["frontend/*.html", "frontend/*.js"]
 "planetary_defense.web" = ["static/*", "static/media/*"]
 
 [tool.pytest.ini_options]
@@ -57,7 +55,7 @@ pythonpath = ["src", "tests"]
 addopts = "-ra"
 
 [tool.pyright]
-include = ["src", "tests", "app.py"]
+include = ["src", "tests"]
 exclude = ["venv", ".venv", "**/__pycache__", "build"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"

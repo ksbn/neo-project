@@ -15,30 +15,34 @@ import re
 import uuid as uuidlib
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
+from urllib.parse import quote
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from planetary_defense.api import auth as sessions
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
 from planetary_defense.api.schemas import (
     AnalysisResultOut,
     AnalyzeRequestIn,
     ApprovalRequestIn,
     ErrorDetail,
+    LoginRequestIn,
     NeoId,
     ObjectDetailOut,
     ObjectPage,
     ObjectSummary,
     Pagination,
+    SessionOut,
     SeverityName,
     SkippedOut,
     SummaryOut,
@@ -53,6 +57,7 @@ from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.enrich_orbit import DEFAULT_MAX_AGE
 from planetary_defense.application.ports import ChatClient, OrbitSource
 from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
+from planetary_defense.config import AuthConfig
 from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
 from planetary_defense.domain.errors import NeoError
@@ -61,7 +66,7 @@ from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria,
 from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
 from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
-from planetary_defense.ui.components.orbital_3d.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
+from planetary_defense.web.viewport.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,10 @@ STATIC: Final = Path(__file__).resolve().parent.parent / "web" / "static"
 _REQUEST_ID: Final = re.compile(r"^[A-Za-z0-9_.-]{8,64}$")
 
 ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
+
+#: Reachable without a session when the login is on: the login page, what it loads, and signing in or out.
+OPEN_PATHS: Final = frozenset({"/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css",
+                               f"{PREFIX}/auth/login", f"{PREFIX}/auth/logout"})
 
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);
 #: without it they guess a freshness lifetime and keep serving a stale app.css after an update.
@@ -102,19 +111,40 @@ def create_app(
     llm: ChatClient | None = None,
     llm_missing_reason: str = "no LLM provider is configured",
     thresholds: AlertThresholds | None = None,
+    auth: AuthConfig | None = None,
+    login_limiter: RateLimiter | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only.
 
     ``llm``: the free provider the Watchlist Analyst's investigation agent runs on (ADR 0005); None = rule-based
     proposals only (``llm_missing_reason`` says why in every analysis result).
+
+    ``auth``: the operator login (ADR 0007); None = no sign-in (local development). With it, every API call
+    needs the session cookie (401 otherwise) and every page redirects to /login.html until signed in.
     """
     rules = default_rules(thresholds)
     criteria = ProposalCriteria.from_thresholds(thresholds or AlertThresholds())
     reads = read_limiter or RateLimiter(capacity=240, per_second=4)
     writes = write_limiter or RateLimiter(capacity=20, per_second=0.2)
+    logins = login_limiter or RateLimiter(capacity=10, per_second=0.05)  # then one attempt per 20 s
     app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None)
 
     # ------------------------------------------------------------ plumbing
+
+    # Declared first, so it runs inside request_id: even a 401 carries X-Request-ID.
+    @app.middleware("http")
+    async def require_session(request: Request, call_next: Callable[[Request], Any]) -> Response:
+        if auth is None or request.url.path in OPEN_PATHS:
+            return await call_next(request)
+        session = sessions.read(auth, request.cookies.get(sessions.COOKIE), clock())
+        if session is not None:
+            request.state.session = session
+            return await call_next(request)
+        if request.url.path.startswith(f"{PREFIX}/"):  # the API answers in JSON; pages redirect to the login
+            return error_response(request, ApiError(401, "UNAUTHENTICATED", "Sign in to continue."))
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/login.html?next={quote(target, safe='')}", status_code=303)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next: Callable[[Request], Any]) -> Response:
@@ -328,6 +358,40 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(WatchlistProposalOut.of(svc.reject(str(proposal_id))).model_dump(mode="json"))
 
+    # ------------------------------------------------------------ the operator login (ADR 0007)
+
+    @app.post(f"{PREFIX}/auth/login", status_code=204)
+    def login(request: Request, body: Annotated[bytes, Depends(raw_body)]) -> Response:
+        try:
+            payload = LoginRequestIn.model_validate_json(body or b"")
+        except ValidationError as exc:
+            raise classify(exc.errors(), body=True) from exc
+        logins.check(client_of(request))
+        response = Response(status_code=204)
+        if auth is None:
+            return response  # nothing to sign in to
+        if not sessions.check_credentials(auth, payload.username, payload.password):
+            raise ApiError(401, "INVALID_CREDENTIALS", "Wrong username or password.")
+        token, session = sessions.issue(auth, clock())
+        response.set_cookie(sessions.COOKIE, token, max_age=int(auth.session_hours * 3600), path="/",
+                            httponly=True, secure=auth.cookie_secure, samesite="strict")
+        logger.info("Operator %s signed in [%s]", session.username, request.state.request_id)
+        return response
+
+    @app.post(f"{PREFIX}/auth/logout", status_code=204, dependencies=[Depends(limit_writes)])
+    def logout() -> Response:
+        response = Response(status_code=204)
+        response.delete_cookie(sessions.COOKIE, path="/", httponly=True,
+                               secure=auth.cookie_secure if auth else False, samesite="strict")
+        return response
+
+    @app.get(f"{PREFIX}/auth/session", dependencies=[Depends(limit_reads)])
+    def get_session(request: Request) -> JSONResponse:
+        session = getattr(request.state, "session", None)
+        body = SessionOut(auth_enabled=auth is not None, username=session.username if session else None,
+                          expires_at=session.expires_at if session else None)
+        return JSONResponse(body.model_dump(mode="json"))
+
     # ------------------------------------------------------------ contract and dashboard
 
     @app.get("/api/openapi.yaml", include_in_schema=False)
@@ -376,8 +440,17 @@ def main() -> None:  # pragma: no cover - starts a server
     parser = argparse.ArgumentParser(description="Serve the ASTRAEA REST API and dashboard.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8010)
+    parser.add_argument("--hash-password", action="store_true",
+                        help="Ask for the operator password and print AUTH_PASSWORD_HASH and AUTH_SESSION_SECRET.")
     args = parser.parse_args()
+    if args.hash_password:
+        print_login_settings()
+        return
     settings = Settings.load()
+    try:
+        auth = settings.auth()
+    except ConfigError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
 
     @contextmanager
     def open_connection() -> Iterator[psycopg.Connection]:
@@ -417,5 +490,21 @@ def main() -> None:  # pragma: no cover - starts a server
 
     uvicorn.run(create_app(open_connection, open_orbit_source=open_orbit_source,
                            orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
-                           llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds()),
-                host=args.host, port=args.port)
+                           llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds(),
+                           auth=auth),
+                host=args.host, port=args.port, proxy_headers=True,
+                forwarded_allow_ips=settings.forwarded_allow_ips())
+
+
+def print_login_settings() -> None:  # pragma: no cover - interactive
+    """``neo-api --hash-password``: the two settings a private deployment needs (ADR 0007)."""
+    import getpass
+    import secrets
+
+    password = getpass.getpass("Operator password: ")
+    if len(password) < 12:
+        raise SystemExit("Use at least 12 characters.")
+    if getpass.getpass("Again: ") != password:
+        raise SystemExit("The passwords differ.")
+    print(f"AUTH_PASSWORD_HASH={sessions.hash_password(password)}")
+    print(f"AUTH_SESSION_SECRET={secrets.token_urlsafe(48)}")

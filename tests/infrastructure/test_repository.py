@@ -11,6 +11,7 @@ from typing import LiteralString, cast
 
 import pytest
 
+from planetary_defense.api.errors import from_domain
 from planetary_defense.config import DbConfig
 from planetary_defense.domain.errors import StorageError
 from planetary_defense.domain.models import (
@@ -36,7 +37,6 @@ from planetary_defense.infrastructure.repository import (
     UpsertResult,
     _row,
 )
-from planetary_defense.ui.messages import describe
 
 from fakes import zoozve_orbit
 from support import make_feed, make_neo, migration_up_sql
@@ -190,7 +190,7 @@ def test_driver_errors_become_storage_errors(conn):
     conn.execute("DROP TABLE asteroids CASCADE")  # rolled back with the test transaction
     with pytest.raises(StorageError, match="SQLSTATE 42P01") as exc:
         AsteroidRepository(conn).count()
-    assert "SQLSTATE" not in describe(exc.value)  # driver details stay out of the UI
+    assert "SQLSTATE" not in from_domain(exc.value).message  # driver details stay out of API responses
 
 
 def test_unreachable_server_is_a_storage_error():

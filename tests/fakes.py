@@ -9,9 +9,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 
-from planetary_defense.application.dashboard_service import LoadResult, SyncReport, score_upcoming
-from planetary_defense.domain.anomaly_rules import default_rules
-from planetary_defense.domain.errors import OrbitUnavailable, StorageError, UpstreamUnavailable
+from planetary_defense.domain.errors import StorageError, UpstreamUnavailable
 from planetary_defense.domain.models import (
     AnomalyAlert,
     ApproachSummary,
@@ -23,17 +21,13 @@ from planetary_defense.domain.models import (
     Observation,
     OrbitalElements,
     OrbitData,
-    OrbitLookup,
-    OrbitOrigin,
     Overview,
     PipelineStatus,
     RunStatus,
     Severity,
-    UpcomingApproach,
     UpsertResult,
     latest,
 )
-from planetary_defense.domain.units import LUNAR_DISTANCE_KM
 from planetary_defense.infrastructure.nasa_dto import parse_feed
 
 from support import make_feed, make_neo
@@ -225,79 +219,3 @@ class StubAlerts:
         if self.fail:
             raise StorageError('relation "anomaly_alerts" does not exist')
         return [a for a in self.alerts if a.severity >= min_severity][:limit]
-
-
-# --------------------------------------------------------------------------- #
-# The dashboard as the page sees it
-# --------------------------------------------------------------------------- #
-
-
-def control_room_view(*, live: bool = False) -> AsteroidView:
-    """Three asteroids: Zoozve with a warning, 'b' with a watch alert, 'a' quiet but hazardous."""
-    rows = [
-        AsteroidSummary("2524522", "524522 Zoozve (2002 VE68)", 0.2, 0.45, True, date(2026, 11, 2), 6_019_000.0, 9.5),
-        AsteroidSummary("b", "(2019 BG3)", 0.05, 0.1, False, date(2026, 11, 20), 9_000_000.0, 36.9),
-        AsteroidSummary("a", "(2001 KF54)", 0.3, 0.7, True, date(2026, 11, 18), 20_000_000.0, 12.0),
-    ]
-    alerts = [
-        AnomalyAlert("hazardous_close_pass", Severity.WARNING, "2524522", rows[0].name, date(2026, 11, 2),
-                     "Potentially hazardous asteroid passing close: Passes 15.65 LD from Earth, within 20 LD"),
-        AnomalyAlert("high_velocity", Severity.WATCH, "b", rows[1].name, date(2026, 11, 20),
-                     "Relative velocity 36.9 km/s (at least 30 km/s)", 36.9, 30.0),
-        AnomalyAlert("potentially_hazardous", Severity.INFO, "a", rows[2].name, date(2026, 11, 18),
-                     "Classified by NASA as a potentially hazardous asteroid"),
-    ]
-    overview = Overview(total=3, hazardous=2, latest_approach=date(2026, 11, 20), approaches=4,
-                        closest_miss_ld=15.65, fastest_km_s=36.9)
-    trend = [(date(2026, 11, d), n) for d, n in ((16, 3), (17, 5), (18, 4), (19, 7), (20, 6))]
-    if live:
-        return AsteroidView(overview=overview, rows=rows, alerts=alerts, trend=trend)
-    status = PipelineStatus(last_run=LAST_RUN, last_success_at=LAST_RUN.finished_at)
-    return AsteroidView(overview=overview, rows=rows, status=status, history_available=True, alerts=alerts,
-                        trend=trend, upcoming=UPCOMING, upcoming_alerts=score_upcoming(UPCOMING, default_rules()))
-
-
-# Predicted passes: 'a' (hazardous, 0.7 km) comes within 4 LD in March 2027; Zoozve's next is in 2034.
-UPCOMING = [
-    UpcomingApproach("a", "(2001 KF54)", True, 0.3, 0.7,
-                     ApproachSummary(date(2027, 3, 15), "Earth", 14.2, 4 * LUNAR_DISTANCE_KM)),
-    UpcomingApproach("b", "(2019 BG3)", False, 0.05, 0.1,
-                     ApproachSummary(date(2027, 6, 1), "Earth", 7.5, 30 * LUNAR_DISTANCE_KM)),
-    UpcomingApproach("2524522", "524522 Zoozve (2002 VE68)", True, 0.2, 0.45, ZOOZVE_APPROACHES[2]),
-]
-
-
-class FakeDashboard:
-    """:class:`application.dashboard_service.DashboardData` in memory."""
-
-    def __init__(self, *, live: bool = False, empty: bool = False, orbit_fails: bool = False) -> None:
-        self.view = None if empty else control_room_view(live=live)
-        self.orbit_fails = orbit_fails
-        self.refreshed = 0
-
-    def load(self) -> LoadResult:
-        if self.view is None:
-            return LoadResult(None, None, ["PostgreSQL database: unavailable", "NASA: unavailable"])
-        return LoadResult(self.view, "NASA NeoWs API (live fallback)" if not self.view.history_available
-                          else "PostgreSQL database", [])
-
-    def approach_history(self, neo_reference_id: str) -> list[ApproachSummary]:
-        return [ApproachSummary(date(2026, 11, 2), "Earth", 9.5, 6_019_000.0),
-                ApproachSummary(date(2002, 11, 8), "Earth", 10.1, 8_000_000.0)]
-
-    def orbit(self, neo_reference_id: str) -> OrbitLookup:
-        if self.orbit_fails:
-            raise OrbitUnavailable(f"No orbit for {neo_reference_id}: NASA could not be reached and none is cached")
-        return OrbitLookup(replace(zoozve_orbit(), neo_reference_id=neo_reference_id),
-                           datetime(2026, 11, 20, 8, 0, tzinfo=UTC), OrbitOrigin.CACHE)
-
-    def cached_orbits(self, neo_reference_ids: list[str]) -> dict[str, OrbitLookup]:
-        if self.orbit_fails:
-            return {}
-        return {ref: self.orbit(ref) for ref in neo_reference_ids}
-
-    def refresh(self) -> None:
-        self.refreshed += 1
-
-    def sync(self) -> SyncReport:
-        return SyncReport(ok=False, message="Sync did not complete because of NASA being unavailable.")

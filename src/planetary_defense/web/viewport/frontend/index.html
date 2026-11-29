@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital viewport</title>
+<style>
+  /* Glass windows (web/static/app.css): the scene has no ground of its own, so the dashboard's sky and
+     background video show through; milky pills; labels in spaced mono caps. */
+  :root { color-scheme: dark; --line: rgba(255, 255, 255, 0.22); --text: #eef3ff; --muted: rgba(238, 243, 255, 0.62);
+          --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--text);
+               font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+               -webkit-font-smoothing: antialiased; }
+  /* The legend is a line under the canvas, never on top of the drawing. */
+  #stage { display: flex; flex-direction: column; width: 100%; height: 100vh; overflow: hidden; }
+  #viewport { position: relative; flex: 1; min-height: 0; }
+  #viewport canvas { display: block; }
+  .panel { position: absolute; border-radius: 999px; padding: 4px;
+           background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.07));
+           border: 1px solid var(--line); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 12px 30px rgba(2, 5, 18, 0.3); }
+  .tools { top: 14px; display: flex; gap: 2px; }
+  #modes { left: 14px; } #zoom { right: 14px; }
+  .tools button { background: transparent; color: var(--text); border: 0; border-radius: 999px; padding: 6px 14px;
+                  font: inherit; font-weight: 500; cursor: pointer; min-width: 32px; transition: background .2s, color .2s, transform .1s; }
+  .tools button[aria-pressed="true"] { background: rgba(255, 255, 255, 0.92); color: #0b1230; }
+  .tools button:hover:not([aria-pressed="true"]):not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+  .tools button:active { transform: scale(0.96); }
+  .tools button:focus-visible { outline: 2px solid #8ec5ff; outline-offset: 1px; }
+  .tools button:disabled { opacity: 0.35; cursor: not-allowed; }
+  #legend { flex: none; padding: 10px 18px 12px; font-size: 11px; color: var(--text); background: transparent;
+            max-height: 30vh; overflow: auto; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
+  #legend b { font-weight: 600; }
+  #legend .muted { color: var(--muted); }
+  #notice { inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; border-radius: 0;
+            background: transparent; border: 0; box-shadow: none; color: var(--muted); }
+  #notice[hidden] { display: none; }
+  /* narrow: the two pills would meet, so the camera pill moves to the bottom corner */
+  @media (max-width: 460px) { #zoom { top: auto; bottom: 12px; } }
+</style>
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@__THREE_VERSION__/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@__THREE_VERSION__/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="stage">
+  <div id="viewport">
+    <div id="modes" class="panel tools" role="group" aria-label="View">
+      <button type="button" data-mode="earth">Earth-centred</button>
+      <button type="button" data-mode="sun">Sun-centred</button>
+    </div>
+    <div id="zoom" class="panel tools" role="group" aria-label="Camera">
+      <button type="button" data-zoom="in" title="Zoom in">＋</button>
+      <button type="button" data-zoom="out" title="Zoom out">－</button>
+      <button type="button" data-zoom="reset" title="Reset view">⟲</button>
+    </div>
+    <div id="notice" class="panel" hidden></div>
+  </div>
+  <div id="legend"></div>
+</div>
+<script type="application/json" id="payload">__PAYLOAD__</script>
+<script type="module">
+__SCENE_JS__
+</script>
+</body>
+</html>

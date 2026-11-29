@@ -17,7 +17,8 @@ By combining this API with a robust data pipeline and automated storage layer, I
 * **Language:** Python 3.14 (`requests`, `pydantic`, `psycopg`, `python-dotenv`)
 * **Database:** PostgreSQL 15 (Dockerized), schema managed with [dbmate](https://github.com/amacneil/dbmate) migrations
 * **Testing:** `pytest`, `responses`
-* **Dashboard:** Streamlit (`src/planetary_defense/ui/app.py`, started through the root `app.py`)
+* **API and dashboard:** FastAPI (`neo-api`), contract-first with [`openapi.yaml`](openapi.yaml); a dependency-free
+  dashboard in `src/planetary_defense/web/static/` with a three.js 3D viewport
 * **Packaging & tooling:** `pyproject.toml` (setuptools), `ruff`, `pyright`
 * **Infrastructure:** Docker Compose
 
@@ -93,35 +94,7 @@ The schema step and the data step are separate programs, and `run_pipeline.sh` i
 | 7 | NASA rejected the request (HTTP 4xx other than 401/403/429) or answered in an unexpected format (API schema changed); retrying won't help, the code needs updating |
 | 130 | Interrupted (Ctrl+C) |
 
-### 5. Open the Dashboard (optional)
-
-```bash
-venv/bin/streamlit run app.py --server.port 8502   # or `streamlit run app.py` with venv activated
-```
-
-Use the same `venv` as the pipeline (`scripts/run_pipeline.sh` runs `venv/bin/python`), so the dashboard and the pipeline always run the same library versions.
-
-It opens **ASTRAEA: Planetary Defense Command**, a dark control-room layout (theme in `.streamlit/config.toml` and `ui/theme.py`):
-
-* **Command header:** title, an operator / UTC time / feed status pill, and **Sync / Refresh Feed**, which runs the pipeline for the last 3 days with your `NASA_API_KEY` and reloads. If it fails, a non-blocking banner says why and the stored data stays on screen.
-* **KPI strip:** **Threat Level** (worst alert on passes within ±7 days, recorded or predicted: LOW, GUARDED, ELEVATED, CRITICAL), **Near-Earth Objects** (tracked count with a 14-day approaches-per-day sparkline), **Close Approaches** in a ±3-day window with the closest pass, and **Global Defense Readiness** (NOMINAL, DEGRADED, IMPAIRED, STANDBY, with the last sync). All from stored data.
-* **Left column:** **Hazard Alerts** (severity-badged cards with pass time, size and reason; **Track** selects the asteroid) and **Close Approach Data** (Object Name, Date (UTC), Distance (LD) coloured by tier: under 1 LD critical, 1–5 LD warning, Velocity, Diameter (m)). Selecting a row tracks it.
-* **Right column:** the **3D Space Viewport** for the tracked asteroid and its **Orbital Telemetry Readouts** (object and ID, inclination, eccentricity, semi-major axis, H, diameter, minimum Earth distance in LD and km, Earth MOID, orbit class, and the next predicted Earth pass) with Live Feed / Data Synced / Orbit status indicators. Alerts and the approach history are in an expander below, followed by **Upcoming Approaches**: NASA/JPL's predicted Earth passes of every asteroid with a cached orbit (next 30 days, year or 10 years), scored by the same anomaly rules, so a close or hazardous pass is flagged before it happens (for example 2007 WA at 4.66 LD on 2029-05-13). **▸** tracks the asteroid.
-* The 3D viewport has two views and a toggle inside it:
-  * **Earth-centred:** Earth, the 1 LD ring (the Moon's distance), scale rings, and the asteroid's path 3 days either side of its latest pass. The direction comes from the orbits of the asteroid and Earth; the closest point is drawn at NASA's miss distance, and the legend shows what the orbit model alone predicted (for 2001 KF54: 18.74 LD vs NASA's 18.84 LD).
-  * **Sun-centred:** the Sun, Earth's orbit and the asteroid's orbit, with both bodies placed on the pass date.
-
-  The orbit is read from the local `orbital_elements` cache; NASA's `/neo/{id}` is called only on a miss, and the result is cached. If NASA has no usable orbit or can't be reached, the viewport shows a clearly labelled straight-line pass at NASA's miss distance and speed instead. Paths and orbits are to scale; the Earth and Sun spheres are enlarged and the legend says by how much. three.js is loaded from cdn.jsdelivr.net (pinned to one release), so the viewport needs internet access; without it, it says so and the rest of the page works.
-
-If the database is unavailable or empty it falls back to the live NASA API (last 3 days, one quick retry, so the page never waits minutes on a rate limit), and scores alerts on the fly. Pipeline status and history come from the database only. Each part degrades on its own: if, say, the alerts table doesn't exist yet, the rest of the page still loads.
-
-After each pipeline run, the orbits of that run's asteroids are fetched into the local cache, warning and critical alerts first, up to `--warm-limit` (default 100; fresh cached orbits cost no NASA call; `--no-warm-orbits` turns this off). Each orbit comes with NASA's list of Earth approaches (1900–2200), which feeds the Upcoming Approaches panel. To cover data loaded earlier, re-run its date range once, e.g. `scripts/run_pipeline.sh --start 2026-10-20 --end 2026-11-22 --warm-limit 250` (about 1.5 minutes for 200 asteroids).
-
-Failures are not cached, so the page recovers as soon as a source is back, but a source that just failed is skipped for a cooldown (database 30 s, NASA 120 s) so that clicking around a degraded page stays instant. **Refresh data** clears the caches and the cooldowns. The Diagnostics panel in the sidebar says why a source was skipped.
-
----
-
-### 6. REST API and the interactive dashboard
+### 5. The dashboard and the REST API
 
 ```bash
 neo-api            # http://localhost:8010  (dashboard)  ·  /api/v1  (API)  ·  /api/docs  (contract)
@@ -162,7 +135,20 @@ a **3D Space Viewport** (the Control Room's three.js scene, fed by `/trajectory`
 key ("Test: send twice" demonstrates the replay); a compare tray; empty and error states with Retry; and
 keyboard shortcuts (`/` `j` `k` `Enter` `w` `x` `[` `]` `1`–`6` `0` `Esc` `?`).
 
-### 7. Daily briefing
+#### The 3D Space Viewport
+
+The viewport has two views and a toggle inside it:
+
+* **Earth-centred:** Earth, the 1 LD ring (the Moon's distance), scale rings, and the asteroid's path 3 days either side of its latest pass. The direction comes from the orbits of the asteroid and Earth; the closest point is drawn at NASA's miss distance, and the legend shows what the orbit model alone predicted (for 2001 KF54: 18.74 LD vs NASA's 18.84 LD).
+* **Sun-centred:** the Sun, Earth's orbit and the asteroid's orbit, with both bodies placed on the pass date.
+
+The orbit is read from the local `orbital_elements` cache; NASA's `/neo/{id}` is called only on a miss, and the result is cached. If NASA has no usable orbit or can't be reached, the viewport shows a clearly labelled straight-line pass at NASA's miss distance and speed instead. Paths and orbits are to scale; the Earth and Sun spheres are enlarged and the legend says by how much. three.js is loaded from cdn.jsdelivr.net (pinned to one release), so the viewport needs internet access; without it, it says so and the rest of the page works.
+
+After each pipeline run, the orbits of that run's asteroids are fetched into the local cache, warning and critical alerts first, up to `--warm-limit` (default 100; fresh cached orbits cost no NASA call; `--no-warm-orbits` turns this off). Each orbit comes with NASA's list of Earth approaches (1900–2200), which feeds the Upcoming Approaches panel. To cover data loaded earlier, re-run its date range once, e.g. `scripts/run_pipeline.sh --start 2026-10-20 --end 2026-11-22 --warm-limit 250` (about 1.5 minutes for 200 asteroids).
+
+---
+
+### 6. Daily briefing
 
 ```bash
 neo-briefing --print                       # free, rule-based
@@ -189,7 +175,7 @@ After each scheduled pipeline run (when `BRIEFING_ENABLED=true` in `.env`) the a
 
 Exit codes: 0 ok (whoever wrote it), 1 configuration, 4 the data couldn't be read.
 
-### 8. Watchlist Analyst (proposals with human approval)
+### 7. Watchlist Analyst (proposals with human approval)
 
 ```bash
 curl -X POST localhost:8010/api/v1/watchlist-proposals/analyze -H 'Content-Type: application/json' -d '{}'
@@ -234,6 +220,14 @@ and trace: the same pass is never sent to the agent again (a re-run on unchanged
 calls), and you can still **Approve anyway** or **Reject**. Exit codes: 0 done, 1 configuration, 4 data
 unreadable; the daily job never fails because of the analyst.
 
+### 8. Private deployment (Cloud Run + Neon + GitHub Actions)
+
+The dashboard and API run on Google Cloud Run behind a single operator login ([ADR 0007](docs/adr/0007-private-deployment-with-operator-login.md)),
+the data in Neon, and the pipeline plus the Watchlist Analyst on a GitHub Actions schedule. Step by step,
+including what to create in each console: **[docs/deploy.md](docs/deploy.md)**. The pieces: `Dockerfile`,
+`scripts/deploy_cloud_run.sh` (settings in the git-ignored `deploy/cloudrun.env.yaml`),
+`scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --hash-password` for the login.
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.
@@ -270,7 +264,7 @@ pytest
 
 Run `pyright` with the venv activated (or `pyright --pythonpath venv/bin/python`), so it sees the installed libraries.
 
-Tests mirror the package: `tests/domain/`, `tests/application/`, `tests/infrastructure/`, `tests/ui/` (including the whole page rendered with Streamlit's `AppTest` and a fake dashboard), plus `tests/test_cli.py` (arguments and exit codes end to end) and `tests/test_config.py`. Shared NeoWs payload builders live in `tests/support.py`, and in-memory fakes for every port in `tests/fakes.py`.
+Tests mirror the package: `tests/domain/`, `tests/application/`, `tests/infrastructure/`, `tests/api/` (every response checked against `openapi.yaml`), `tests/agents/`, `tests/web/`, plus `tests/test_cli.py` (arguments and exit codes end to end) and `tests/test_config.py`. Shared NeoWs payload builders live in `tests/support.py`, and in-memory fakes for every port in `tests/fakes.py`.
 
 Database tests use the PostgreSQL from `.env` but never touch your data: they build a throwaway schema from `db/migrations/`, roll back every test, and drop the schema afterwards. If PostgreSQL isn't running, they are skipped.
 

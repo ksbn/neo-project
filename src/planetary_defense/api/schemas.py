@@ -427,9 +427,27 @@ class AnalysisResultOut(_Out):
     proposals: list[WatchlistProposalOut]
 
 
+# --------------------------------------------------------------------------- #
+# The operator login (ADR 0007)
+# --------------------------------------------------------------------------- #
+
+
+class LoginRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    username: Annotated[str, Field(min_length=1, max_length=100)]
+    password: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class SessionOut(_Out):
+    auth_enabled: bool
+    username: str | None
+    expires_at: datetime | None
+
+
 ErrorCode = Literal["BAD_REQUEST", "NOT_FOUND", "ALREADY_WATCHED", "VALIDATION_FAILED", "UNKNOWN_OBJECT",
-                    "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "RATE_LIMITED", "INTERNAL_ERROR",
-                    "STORAGE_UNAVAILABLE"]
+                    "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "UNAUTHENTICATED", "INVALID_CREDENTIALS",
+                    "RATE_LIMITED", "INTERNAL_ERROR", "STORAGE_UNAVAILABLE"]
 
 
 class ErrorDetail(_Out):

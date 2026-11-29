@@ -1,0 +1,117 @@
+# Deploying ASTRAEA privately (Cloud Run + Neon + GitHub Actions)
+
+The dashboard and API run on **Google Cloud Run**, the data lives in **Neon** (hosted Postgres), and
+**GitHub Actions** runs the pipeline and the Watchlist Analyst three times a day. Everything sits behind the
+operator login ([ADR 0007](adr/0007-private-deployment-with-operator-login.md)). Expected cost for one
+operator: $0, inside the free allowances (check them when you sign up; they change).
+
+```
+ browser ──HTTPS──▶ Cloud Run (neo-api, this repo's Dockerfile)  ──TLS──▶ Neon Postgres
+                                                                              ▲
+ GitHub Actions cron (07:00, 11:00, 17:00 UTC): migrations ▸ neo-pipeline ▸ neo-analyst ──TLS──┘
+```
+
+Secrets (database password, NASA and Groq keys, the login hash and secret) go into Neon, Cloud Run and
+GitHub yourself. Never paste them into a chat, an issue or a commit.
+
+## 1. Neon: the database
+
+1. Sign up at <https://neon.tech> (the Free plan; no card).
+2. Create a project: name `astraea`, Postgres 17, region **AWS Europe Central 1 (Frankfurt)** (close to the
+   Cloud Run region below; pick another pair if you prefer).
+3. Dashboard → **Connect** → turn **Connection pooling off** → copy the connection string
+   (`postgresql://neondb_owner:...@ep-....eu-central-1.aws.neon.tech/neondb?sslmode=require`).
+   Its parts are the `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` used below.
+4. Copy your local data (schema, data, and the record of applied migrations) into the empty Neon database.
+   Docker Desktop must be running; nothing else to install:
+
+   ```bash
+   NEON_URL='postgresql://...the string from step 3...' scripts/copy_db_to_neon.sh
+   ```
+
+   It refuses to run if the Neon database already has tables, and prints how many asteroids arrived.
+
+## 2. The operator login
+
+```bash
+neo-api --hash-password        # asks for the password (12+ characters) twice
+```
+
+It prints two lines, `AUTH_PASSWORD_HASH=scrypt:...` and `AUTH_SESSION_SECRET=...`. Keep them for step 3.
+The password itself is never stored. To change it later, run this again and redeploy; a new
+`AUTH_SESSION_SECRET` also signs out every open session.
+
+## 3. Google Cloud Run: the app
+
+1. Create a Google Cloud account and a project, e.g. `astraea-<something>` at
+   <https://console.cloud.google.com>. Cloud Run needs a **billing account** (a card); a single-operator
+   dashboard that scales to zero stays inside the free tier. Optional but sensible: Billing → **Budgets &
+   alerts** → a $1 budget with an email alert.
+2. Install the Google Cloud CLI (`brew install --cask google-cloud-sdk`), then:
+
+   ```bash
+   gcloud auth login
+   gcloud config set project YOUR_PROJECT_ID
+   gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+   ```
+
+3. Fill in the settings:
+
+   ```bash
+   cp deploy/cloudrun.env.example.yaml deploy/cloudrun.env.yaml   # git-ignored
+   ```
+
+   Edit `deploy/cloudrun.env.yaml`: the Neon values from step 1, your NASA and Groq keys, and the two values
+   from step 2.
+4. Deploy (builds this repo's `Dockerfile` with Cloud Build, then starts the service):
+
+   ```bash
+   scripts/deploy_cloud_run.sh          # region europe-west3 (Frankfurt); REGION=... to change
+   ```
+
+   It prints the URL (`https://astraea-....run.app`). Open it: you get the login page. Run the same command
+   after every change you want live.
+
+What the script sets: at most **one instance** and none when idle (cost stays at zero; the first request
+after a quiet spell takes a few seconds), 512 MiB, and `--allow-unauthenticated`. That last one only means
+Google doesn't put its own sign-in in front: the app's login protects everything, and the image refuses to
+start without it (`AUTH_REQUIRED=true` in the `Dockerfile`).
+
+## 4. GitHub Actions: the schedule
+
+Repository → **Settings → Secrets and variables → Actions**:
+
+* **Secrets:** `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (Neon, step 1), `NASA_API_KEY`, `GROQ_API_KEY`.
+* **Variables:** `DEPLOYED` = `true` (turns the workflow on); optional `GROQ_MODEL`
+  (default `openai/gpt-oss-120b`) and `ANALYST_HORIZON_DAYS` (default `3653`, ten years).
+
+Then **Actions → Scheduled pipeline and Watchlist Analyst → Run workflow** once to check it. It applies new
+migrations, fetches the last three days from NASA, and runs the analyst. New proposals appear in the
+dashboard's Watchlist Analyst panel (there are no macOS notifications in the cloud).
+
+Your Mac's own schedule (launchd, `scripts/daily_pipeline.sh`) keeps filling the *local* database; the two
+are now separate. To stop it: `launchctl unload ~/Library/LaunchAgents/com.neo-project.daily-pipeline.plist`.
+
+## 5. Retire the old Streamlit deployment
+
+The Streamlit dashboard is gone from the code. Remove what the temporary deployment left behind:
+
+1. <https://share.streamlit.io> → your app → **⋮ → Delete**.
+2. The hosted database it used (if it isn't the Neon project above): delete that project in its console.
+3. The `deploy/streamlit-cloud` branch: `git push origin --delete deploy/streamlit-cloud`.
+
+## Checks after deploying
+
+* `https://...run.app/` → the login page; `https://...run.app/api/v1/summary` → `401` before signing in.
+* After signing in: the dashboard with your data, the video, and **Sign out** in the top bar.
+* Cloud Run → the service → **Logs**: `Operator operator signed in` on each sign-in; nothing else noisy.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| The service doesn't start; logs say `AUTH_REQUIRED is true but AUTH_PASSWORD_HASH is not set` | The login values are missing from `deploy/cloudrun.env.yaml`. |
+| `Could not connect to PostgreSQL` | A wrong Neon value, or `DB_SSLMODE` isn't `require`. |
+| Sign-in works but you're sent back to the login page | The browser blocked the cookie: the app must be opened over `https://` (Cloud Run always is). |
+| The workflow is skipped | The `DEPLOYED` variable isn't `true`. |
+| Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |

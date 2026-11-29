@@ -11,3 +11,15 @@ build/
 
 # Daily briefings written by neo-briefing (your own notes, not code)
 briefings/
+
+# Cloud Run settings with secrets (copy of deploy/cloudrun.env.example.yaml)
+deploy/cloudrun.env.yaml
+
+# Local tool state (design hooks), not project files
+.taste-skill/
+
+# Locally installed agent skills and tool settings (installed per machine, not project code)
+.claude/skills/
+.claude/settings.local.json
+.agents/
+skills-lock.json
