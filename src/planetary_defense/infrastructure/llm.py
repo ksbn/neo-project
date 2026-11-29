@@ -124,8 +124,12 @@ class HttpLlmClient:
             if status in TRANSIENT_STATUS:
                 last = f"{name} rate-limited" if status == 429 else f"{name} answered HTTP {status}"
                 continue
+            code = self._error_code(response) if status >= 400 else None
+            if status == 400 and code == "tool_use_failed":  # the model wrote a malformed tool call: regenerate
+                last = f"{name} could not produce a valid tool call"
+                continue
             if status >= 400:  # 400/401/403/404: retrying won't help
-                raise LlmUnavailable(f"{name} rejected the request (HTTP {status}{self._error_code(response)})")
+                raise LlmUnavailable(f"{name} rejected the request (HTTP {status}{f': {code}' if code else ''})")
             try:
                 return response.json()
             except ValueError as exc:
@@ -134,14 +138,14 @@ class HttpLlmClient:
         raise LlmUnavailable(last)
 
     @staticmethod
-    def _error_code(response: requests.Response) -> str:
+    def _error_code(response: requests.Response) -> str | None:
         """A provider's short error code (e.g. Groq's ``tool_use_failed``), never its free-text message."""
         try:
             error = response.json().get("error")
             code = error.get("code") if isinstance(error, dict) else None
         except (ValueError, AttributeError):
-            return ""
-        return f": {code}" if isinstance(code, str) and _ERROR_CODE.match(code) else ""
+            return None
+        return code if isinstance(code, str) and _ERROR_CODE.match(code) else None
 
     @staticmethod
     def _delay(attempt: int, response: requests.Response | None) -> float:

@@ -87,7 +87,7 @@ class UpcomingArgs(_Args):
 
 class DecisionItem(_Args):
     neo_reference_id: NeoRef
-    action: Literal["propose", "skip"]
+    action: Literal["propose", "skip"] = "propose"  # models often leave it out when proposing
     reason: Annotated[str, Field(min_length=10, max_length=400)]
     priority: PriorityName | None = None
     alert_threshold_ld: Annotated[float, Field(gt=0, le=100)] | None = None
@@ -98,34 +98,52 @@ class DecideArgs(_Args):
     decisions: Annotated[list[dict[str, Any]], Field(min_length=1, max_length=50)]
 
 
-class _DecideSchema(_Args):
-    """Only for the JSON schema the model sees; items are validated one by one with DecisionItem."""
+# Keywords the provider must NOT enforce. Groq (and others) validate a tool call against the schema we send and
+# reject the whole reply (HTTP 400 tool_use_failed) on any mismatch, e.g. one missing field in one item. Our
+# own validation (the Args models) is strict and answers per item, so the model can correct itself; the
+# schema the model sees only describes the shape and puts the limits in words.
+_PROVIDER_LENIENT: Final = frozenset({"title", "pattern", "minLength", "maxLength", "minItems", "maxItems", "minimum",
+                                      "maximum", "exclusiveMinimum", "exclusiveMaximum", "default"})
 
-    decisions: Annotated[list[DecisionItem], Field(min_length=1)]
+
+def _lenient(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _lenient(v) for k, v in node.items() if k not in _PROVIDER_LENIENT}
+    if isinstance(node, list):
+        return [_lenient(v) for v in node]
+    return node
 
 
 def _schema(name: str, description: str, args: type[BaseModel]) -> dict[str, Any]:
-    params = args.model_json_schema()
-
-    def strip(node: Any) -> None:
-        if isinstance(node, dict):
-            node.pop("title", None)
-            for value in node.values():
-                strip(value)
-        elif isinstance(node, list):
-            for value in node:
-                strip(value)
-
-    strip(params)
+    params = _lenient(args.model_json_schema())
     return {"type": "function", "function": {"name": name, "description": description, "parameters": params}}
+
+
+DECIDE_PARAMETERS: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {"decisions": {"type": "array", "description": "One item per shortlisted candidate.", "items": {
+        "type": "object",
+        "properties": {
+            "neo_reference_id": {"type": "string", "description": "The candidate's ID from the briefing."},
+            "action": {"type": "string", "description": "\"propose\" (the default) or \"skip\"."},
+            "priority": {"type": "string", "description": "low, medium, high or critical; required to propose."},
+            "alert_threshold_ld": {"description": "Suggested alert threshold in LD (above 0, at most 100), or null."},
+            "reason": {"type": "string", "description": "1-2 sentences, 20 to 400 characters."},
+            "evidence": {"type": "array", "items": {"type": "string"}, "description": "Up to 5 short facts."},
+        },
+        "required": ["neo_reference_id"],
+    }}},
+    "required": ["decisions"],
+}
 
 
 TOOLS: Final = [
     _schema("get_object", "Details of one shortlisted object (as in the briefing, plus every alert).", GetObjectArgs),
     _schema("upcoming_passes", "Predicted Earth passes of one shortlisted object within the next `years` (max 50).",
             UpcomingArgs),
-    _schema("decide", "Propose or skip each shortlisted candidate. Proposing creates a pending proposal for the "
-            "operator; priority is required to propose.", _DecideSchema),
+    {"type": "function", "function": {"name": "decide", "description": (
+        "Propose or skip each shortlisted candidate. Proposing creates a pending proposal for the operator; "
+        "priority is required to propose."), "parameters": DECIDE_PARAMETERS}},
 ]
 
 
