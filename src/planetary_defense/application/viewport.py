@@ -2,7 +2,7 @@
 
 :func:`build_payload` turns an Earth-view trajectory and a :class:`SunView` into a small, versioned
 JSON document (J2000 ecliptic frame: lunar distances for the Earth view, AU for the Sun view). It is
-what ``ui/components/orbital_3d/frontend/scene.js`` draws and what ``GET /objects/{id}/trajectory``
+what ``web/viewport/frontend/scene.js`` draws and what ``GET /objects/{id}/trajectory``
 returns (``openapi.yaml``, ADR 0003). :func:`pass_payload` picks what to draw for one object: its
 pass from the orbit, or an approximate straight-line pass at NASA's miss distance and speed when
 there is no orbit.

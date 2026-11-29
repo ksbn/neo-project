@@ -34,8 +34,8 @@ from planetary_defense.api.schemas import (
     severity_name,
 )
 from planetary_defense.application.catalog_service import CatalogService
-from planetary_defense.application.dashboard_service import score_upcoming
 from planetary_defense.application.ports import RunReader, UpcomingReader
+from planetary_defense.application.upcoming import score_upcoming
 from planetary_defense.domain.anomaly_rules import Rule
 from planetary_defense.domain.catalog import ObjectQuery, SortKey
 from planetary_defense.domain.errors import NeoError, NotFound, StorageError

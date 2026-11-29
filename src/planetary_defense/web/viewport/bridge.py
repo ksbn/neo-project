@@ -1,10 +1,10 @@
-"""Python-to-browser bridge for the 3D viewport.
+"""The 3D viewport page (ADR 0003): its template, scene script and pinned three.js release.
 
-:func:`build_payload` (from ``application/viewport.py``, shared with the REST API) builds the
-versioned JSON document the scene draws (J2000 ecliptic frame: LD for the Earth view, AU for the
-Sun view). :func:`to_html` embeds it, with the
-scene script, into ``frontend/index.html``; :func:`render` shows that page in an
-iframe. The browser only draws: every number is computed in Python.
+:func:`build_payload` (``application/viewport.py``) builds the versioned JSON document the scene draws
+(J2000 ecliptic frame: LD for the Earth view, AU for the Sun view). The REST API serves
+``frontend/index.html`` and ``frontend/scene.js`` (``/viewport.html``, ``/viewport-scene.js``), and the
+page loads its geometry from ``GET /objects/{id}/trajectory``; :func:`to_html` embeds a payload directly,
+for a self-contained page. The browser only draws: every number is computed in Python.
 
 The payload is embedded as JSON inside a ``<script>`` tag, so ``<``, ``>``, ``&``
 and the JavaScript line separators are escaped: an asteroid name from NASA can
@@ -27,7 +27,6 @@ SCENE_JS: Final = FRONTEND / "scene.js"
 #: three.js from cdn.jsdelivr.net, pinned to an exact release; textures from the same release's repository.
 THREE_VERSION: Final = "0.170.0"
 TEXTURE_BASE: Final = "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/textures/planets/"
-HEIGHT: Final = 520
 
 
 def _json_for_script_tag(obj: Any) -> str:
@@ -46,16 +45,5 @@ def to_html(payload: dict[str, Any]) -> str:
     return page.replace("__PAYLOAD__", _json_for_script_tag(payload))  # last: the payload is never re-scanned
 
 
-def render(payload: dict[str, Any], height: int = HEIGHT) -> None:
-    """Show the viewport in the current Streamlit container.
-
-    ``st.iframe`` runs the page's JavaScript, so it must only ever get this module's own
-    template: external text (asteroid names from NASA) reaches it only through the escaped
-    payload, and the scene HTML-escapes it again before putting it in the legend.
-    """
-    import streamlit as st  # only the UI needs Streamlit
-
-    st.iframe(to_html(payload), height=height)
-
-
-__all__ = ["EARTH_RADIUS_KM", "HEIGHT", "PAYLOAD_VERSION", "THREE_VERSION", "build_payload", "render", "to_html"]
+__all__ = ["EARTH_RADIUS_KM", "INDEX_HTML", "PAYLOAD_VERSION", "SCENE_JS", "TEXTURE_BASE", "THREE_VERSION",
+           "build_payload", "to_html"]

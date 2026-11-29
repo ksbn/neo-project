@@ -61,7 +61,7 @@ from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria,
 from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
 from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
-from planetary_defense.ui.components.orbital_3d.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
+from planetary_defense.web.viewport.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
 
 logger = logging.getLogger(__name__)
 

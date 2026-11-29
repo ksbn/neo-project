@@ -1,4 +1,4 @@
-"""The 3D bridge (ui/components/orbital_3d/bridge.py): geometry -> JSON payload -> self-contained HTML."""
+"""The 3D viewport page (web/viewport/bridge.py): geometry -> JSON payload -> self-contained HTML."""
 
 import json
 import math
@@ -10,7 +10,7 @@ import pytest
 from planetary_defense.application.enrich_orbit import earth_view_from, sun_view_from
 from planetary_defense.domain.models import OrbitLookup, OrbitOrigin
 from planetary_defense.domain.units import LUNAR_DISTANCE_KM, km_to_ld
-from planetary_defense.ui.components.orbital_3d.bridge import (
+from planetary_defense.web.viewport.bridge import (
     PAYLOAD_VERSION,
     THREE_VERSION,
     build_payload,
@@ -102,7 +102,7 @@ def test_names_from_nasa_cannot_break_out_of_the_payload():
 
 
 def test_the_scene_script_never_closes_its_own_tag():
-    from planetary_defense.ui.components.orbital_3d.bridge import SCENE_JS
+    from planetary_defense.web.viewport.bridge import SCENE_JS
 
     assert "</script" not in SCENE_JS.read_text().lower()
 
@@ -110,46 +110,6 @@ def test_the_scene_script_never_closes_its_own_tag():
 # --------------------------------------------------------------------------- #
 # The inspector's payload choice
 # --------------------------------------------------------------------------- #
-
-
-def test_inspector_payload_uses_the_latest_pass_or_today():
-    from planetary_defense.domain.models import AsteroidSummary
-    from planetary_defense.ui.components.orbit_stage import viewport_payload
-
-    row = AsteroidSummary("2524522", "Zoozve", 0.2, 0.45, True, PASS, 6_019_000.0, 9.5)
-    with_pass = viewport_payload(LOOKUP, "Zoozve", row, "cached", today=date(2026, 11, 22))
-    assert with_pass is not None
-    assert with_pass["earth"]["approach_date"] == "2026-11-02" and with_pass["sun"]["date"] == "2026-11-02"
-
-    only_alerted = viewport_payload(LOOKUP, "Zoozve", None, "cached", today=date(2026, 11, 22))
-    assert only_alerted is not None
-    assert only_alerted["earth"] is None and only_alerted["sun"]["date"] == "2026-11-22"
-    assert only_alerted["hazardous"] is False
-
-
-
-def test_sparkline_bars_scale_to_the_busiest_day():
-    import re
-
-    from planetary_defense.ui.components.kpi_strip import sparkline_bars
-
-    heights = [int(h) for h in re.findall(r"height:(\d+)%", sparkline_bars([1, 5, 0, 3]))]
-    assert heights == [20, 100, 6, 60]  # an empty day keeps a visible hairline
-    assert "<i" not in sparkline_bars([])  # no data, no bars, no division by zero
-    assert re.findall(r"height:(\d+)%", sparkline_bars([0, 0])) == ["6", "6"]
-
-
-def test_context_arcs_use_only_cached_orbits_of_other_asteroids():
-    from planetary_defense.ui.components.orbit_stage import context_arcs, context_candidates
-
-    from fakes import control_room_view
-
-    view = control_room_view()
-    candidates = context_candidates(view, selected="2524522")
-    assert "2524522" not in candidates and candidates[:2] == ["b", "a"]  # alert asteroids first
-    arcs = context_arcs(view, "2524522", {"a": LOOKUP})  # only 'a' has a cached orbit
-    assert [name for name, _, _ in arcs] == ["(2001 KF54)"]
-
 
 
 def test_approximate_payload_without_an_orbit():
@@ -164,17 +124,3 @@ def test_approximate_payload_without_an_orbit():
 def test_payload_needs_something_to_draw():
     with pytest.raises(ValueError):
         build_payload(name="x", hazardous=False, provenance="", trajectory=None, sun=None)
-
-
-
-def test_stage_falls_back_to_an_approximate_pass_without_an_orbit():
-    from planetary_defense.domain.models import AsteroidSummary
-    from planetary_defense.ui.components.orbit_stage import viewport_payload
-
-    row = AsteroidSummary("1", "(x)", 0.1, 0.2, False, PASS, 2_000_000.0, 14.0)
-    p = viewport_payload(None, "(x)", row, "rate limited", today=date(2026, 11, 22))
-    assert p is not None and p["approximate"] is True and p["sun"] is None
-    assert p["earth"]["miss_ld"] == pytest.approx(2_000_000 / LUNAR_DISTANCE_KM, abs=1e-3)
-
-    no_pass = AsteroidSummary("1", "(x)", 0.1, 0.2, False, None, None, None)
-    assert viewport_payload(None, "(x)", no_pass, "rate limited", today=date(2026, 11, 22)) is None

@@ -2,6 +2,7 @@
 
 import pytest
 
+from planetary_defense.api.errors import from_domain
 from planetary_defense.domain.errors import (
     OrbitUnavailable,
     StorageError,
@@ -10,7 +11,6 @@ from planetary_defense.domain.errors import (
     UpstreamUnavailable,
 )
 from planetary_defense.infrastructure.error_boundary import CircuitBreaker, GuardedOrbitSource, SourceCoolingDown
-from planetary_defense.ui.messages import describe
 
 from fakes import FakeOrbitSource
 
@@ -77,13 +77,12 @@ def test_programmer_errors_pass_through_without_opening_the_breaker():
     assert breaker.call(lambda: "ok") == "ok"
 
 
-def test_ui_wording_hides_storage_details_and_explains_cooldowns():
-    assert "10.0.0.5" not in describe(StorageError("host 10.0.0.5 refused"))
-    assert "NASA_API_KEY" in describe(UpstreamAuthError("HTTP 403", status_code=403))
-    assert describe(UpstreamUnavailable("Timed out")) == "Timed out"
-
-    cooling = describe(SourceCoolingDown(StorageError("host 10.0.0.5"), 12.4))
-    assert "database is unavailable" in cooling and "Retrying in 12s" in cooling and "10.0.0.5" not in cooling
+def test_api_responses_hide_storage_and_upstream_details():
+    for exc in (StorageError("host 10.0.0.5 refused"), SourceCoolingDown(StorageError("host 10.0.0.5"), 12.4),
+                UpstreamAuthError("HTTP 403 for key abc123", status_code=403), UpstreamUnavailable("Timed out")):
+        err = from_domain(exc)
+        assert "10.0.0.5" not in err.message and "abc123" not in err.message, (type(exc).__name__, err.message)
+        assert err.status >= 500
 
 
 # --------------------------------------------------------------------------- #
