@@ -84,3 +84,46 @@ def test_approval_fingerprint_depends_on_content_only():
     assert a.fingerprint() == ApprovalChoice("high", 10.0, "n", ("a", "b")).fingerprint()
     assert a.fingerprint() != ApprovalChoice("low", 10.0, "n", ("a", "b")).fingerprint()
     assert ApprovalChoice().fingerprint() != a.fingerprint()
+
+
+# --------------------------------------------------------------------------- updates of watched objects (ADR 0008)
+
+from planetary_defense.domain.proposals import WatchSettings, update_candidate  # noqa: E402
+
+
+@pytest.mark.parametrize(("ld", "dm", "pha", "expected"), [
+    (0.8, 20, False, "critical"),     # inside 1 LD
+    (4.0, 300, True, "critical"),     # hazardous inside 5 LD
+    (4.0, 20, False, "high"),         # inside 5 LD
+    (8.0, 300, True, "high"),         # hazardous inside 10 LD
+    (15.0, 300, True, "medium"),      # hazardous, farther
+    (30.0, 1500, False, "medium"),    # large
+    (30.0, 200, False, "low"),
+])
+def test_the_rules_priority_scale(ld, dm, pha, expected):
+    assert C.priority(ld, dm, pha) == expected
+
+
+def test_a_pass_inside_the_alert_threshold_raises_the_priority_to_at_least_high():
+    u = update_candidate(cand(ld=15.0, dm=300, pha=True), WatchSettings("low", 16.0), C)
+    assert u is not None and u.kind == "update" and u.current == WatchSettings("low", 16.0)
+    assert u.suggested_priority == "high"
+    assert u.triggers[:2] == ("inside_alert_threshold", "priority_escalation")
+
+
+def test_a_much_closer_pass_escalates_to_the_rules_priority():
+    u = update_candidate(cand(ld=0.8), WatchSettings("medium", None), C)
+    assert u is not None and u.suggested_priority == "critical" and u.triggers[0] == "priority_escalation"
+
+
+def test_an_entry_that_already_fits_gets_no_update_and_priorities_never_go_down():
+    assert update_candidate(cand(ld=15.0, dm=300, pha=True), WatchSettings("medium", None), C) is None
+    assert update_candidate(cand(ld=40.0), WatchSettings("critical", 50.0), C) is None  # inside, but already high+
+    assert update_candidate(cand(ld=30.0, dm=200), WatchSettings("high", None), C) is None  # rules say low
+
+
+def test_an_update_reason_says_what_to_change():
+    u = update_candidate(cand(ld=0.8), WatchSettings("low", 2.0), C)
+    assert u is not None
+    assert "Raise the watchlist priority from low to critical" in rule_reason(u)
+    assert "inside the entry's alert threshold" in rule_reason(u)

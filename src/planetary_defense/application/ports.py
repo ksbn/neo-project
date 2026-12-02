@@ -42,10 +42,12 @@ from planetary_defense.domain.models import (
 from planetary_defense.domain.proposals import (
     ApprovalChoice,
     Candidate,
+    ProposalKind,
     ProposalStatus,
     Provider,
     Reason,
     WatchlistProposal,
+    WatchSettings,
 )
 
 
@@ -201,10 +203,13 @@ class ApprovalOutcome:
 class ProposalStore(Protocol):
     """Watchlist Analyst proposals (ADR 0004). Only ``approve`` touches the watchlist."""
 
-    def watched_ids(self) -> set[str]: ...
+    def watched_entries(self) -> dict[str, WatchSettings]:
+        """Every watched object's priority and alert threshold (what an update proposal would change)."""
+        ...
 
-    def proposed_passes(self, neo_reference_ids: Sequence[str]) -> dict[str, dict[date, ProposalStatus]]:
-        """Every pass already proposed for these objects, with its proposal's status."""
+    def proposed_passes(self, neo_reference_ids: Sequence[str],
+                        kind: ProposalKind = "watch") -> dict[str, dict[date, ProposalStatus]]:
+        """Every pass already proposed for these objects as this kind, with its proposal's status."""
         ...
 
     def create(self, candidate: Candidate, reason: Reason,

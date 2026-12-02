@@ -64,6 +64,10 @@ def report(out: AnalysisOutcome) -> str:
     lines = [f"Watchlist Analyst: {out.candidates} candidate(s) · {out.created} new · {out.updated} updated · "
              f"{out.unchanged} already decided · {len(out.skipped)} dismissed · decided by {decided_by(out)}"]
     for p in out.proposals:
+        if p.kind == "update" and p.current is not None:
+            lines.append(f"  ~ {p.name}: {p.current.priority} -> {p.suggested_priority or p.current.priority}"
+                         f" (update): {p.reason}")
+            continue
         suggestion = ""
         if p.suggested_priority:
             threshold = (f", alert ≤ {p.suggested_alert_threshold_ld:g} LD"
@@ -82,7 +86,8 @@ def notice(out: AnalysisOutcome) -> Notice | None:
     if not new and not out.skipped and not out.fallback_used:
         return None
     if new:
-        named = [f"{p.name} ({p.suggested_priority})" if p.suggested_priority else p.name
+        named = [f"{p.name} (update: {p.suggested_priority})" if p.kind == "update"
+                 else f"{p.name} ({p.suggested_priority})" if p.suggested_priority else p.name
                  for p in new[:NAMED_IN_NOTIFICATION]]
         more = len(new) - len(named)
         message = ", ".join(named) + (f" and {more} more" if more > 0 else "")

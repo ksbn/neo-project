@@ -31,7 +31,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from planetary_defense.application.ports import ChatClient, ToolCall
 from planetary_defense.domain.catalog import ObjectDetail
 from planetary_defense.domain.errors import LlmUnavailable, NeoError
-from planetary_defense.domain.proposals import AgentStep, Candidate, PriorityName, WatchlistProposal
+from planetary_defense.domain.proposals import (
+    PRIORITY_ORDER,
+    AgentStep,
+    Candidate,
+    PriorityName,
+    WatchlistProposal,
+)
 from planetary_defense.domain.units import au_to_ld, km_to_ld
 
 logger = logging.getLogger(__name__)
@@ -51,6 +57,10 @@ plus the operator's latest approve/reject decisions.
 Decide every candidate: propose it (the operator then approves or rejects) or skip it. Use get_object or \
 upcoming_passes (up to 50 years) only if the briefing is not enough. Then call decide ONCE with one item \
 per candidate.
+
+Candidates with "kind": "update" are already on the watchlist ("watchlist_entry" has their priority and alert \
+threshold, "rules_suggest" the rules' priority): propose raising the priority (never lowering it) and, if useful, \
+a new alert threshold, or skip it if the entry already fits. All others are "kind": "watch".
 
 Propose objects an operator should follow: very close passes, potentially hazardous objects with close \
 current or future passes, large objects, or a small MOID. Skip only with a concrete reason, for example: \
@@ -231,7 +241,11 @@ class Investigator:
         candidates = []
         for c in shortlist:
             steps = out.traces.setdefault(c.neo_reference_id, [shared])
-            entry: dict[str, Any] = {"neo_reference_id": c.neo_reference_id, "name": c.name, "pass": c.metrics()}
+            entry: dict[str, Any] = {"neo_reference_id": c.neo_reference_id, "name": c.name, "kind": c.kind,
+                                     "pass": c.metrics()}
+            if c.kind == "update" and c.current is not None:
+                entry["watchlist_entry"] = c.current.to_json()
+                entry["rules_suggest"] = c.suggested_priority
             for tool, args, fn in (("get_object", GetObjectArgs(neo_reference_id=c.neo_reference_id), self._object),
                                    ("upcoming_passes", UpcomingArgs(neo_reference_id=c.neo_reference_id,
                                                                     years=BRIEF_YEARS), self._upcoming)):
@@ -336,6 +350,12 @@ class Investigator:
                 self._on_shortlist(item.neo_reference_id)
                 if item.neo_reference_id in out.decisions or item.neo_reference_id in out.skipped:
                     raise _ToolError(f"{item.neo_reference_id} already has a decision")
+                candidate = self._shortlist[item.neo_reference_id]
+                if (item.action == "propose" and item.priority is not None and candidate.kind == "update"
+                        and candidate.current is not None
+                        and PRIORITY_ORDER[item.priority] <= PRIORITY_ORDER[candidate.current.priority]):
+                    raise _ToolError(f"an update must raise the priority above {candidate.current.priority}; "
+                                     "skip it if the entry already fits")
                 if item.action == "propose" and item.priority is None:
                     raise _ToolError("priority is required to propose")
                 if item.action == "propose" and len(item.reason) < 20:

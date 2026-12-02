@@ -111,6 +111,15 @@ The Streamlit dashboard is gone from the code. Remove what the temporary deploym
 2. The hosted database it used (if it isn't the Neon project above): delete that project in its console.
 3. The `deploy/streamlit-cloud` branch: `git push origin --delete deploy/streamlit-cloud`.
 
+## Updating the deployment
+
+After merging changes into `main`:
+
+1. If the change adds a file under `db/migrations/`, migrate Neon **first**: **Actions → Scheduled pipeline and
+   Watchlist Analyst → Run workflow** (branch `main`). Its first step applies new migrations; wait until it's green.
+   (New code on Cloud Run expects the new columns; old code keeps working on the migrated database.)
+2. Then `scripts/deploy_cloud_run.sh`.
+
 ## Checks after deploying
 
 * `https://...run.app/` → the login page; `https://...run.app/api/v1/summary` → `401` before signing in.

@@ -406,9 +406,13 @@ paths:
         out, answers outside the schema or runs out of its step budget, the candidates it did not decide
         get deterministic proposals and `fallback_used` says why.
 
+        Objects already on the watchlist get `update` proposals instead (ADR 0008): when a pass comes inside
+        the entry's alert threshold, or deserves a higher priority than the entry has, the analyst proposes
+        raising it. It never proposes lowering a priority. Approving applies the change to the existing entry.
+
         Safe to retry: an object has at most one pending proposal, and a pass that was already
-        proposed (pending, approved or rejected) is never proposed again. Nothing is added to the
-        watchlist.
+        proposed (pending, approved or rejected) is never proposed again for the same kind. Nothing is
+        added to or changed on the watchlist.
       requestBody:
         required: false
         content:
@@ -448,6 +452,11 @@ paths:
         linked, not duplicated; and an `Idempotency-Key` retry replays the original response. A
         `dismissed` proposal can be approved too: the operator overrules the agent. A rejected proposal
         cannot be approved (`409 INVALID_TRANSITION`).
+
+        An `update` proposal (ADR 0008) changes the existing entry instead and answers `200` with it: its
+        priority and alert threshold become the request's values, or the proposal's suggestions where the
+        request leaves them out; `note` and `tags` change only when given. If the object is no longer on the
+        watchlist, approving it is `409 INVALID_TRANSITION`.
       parameters:
         - $ref: '#/components/parameters/ProposalId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -459,7 +468,9 @@ paths:
               $ref: '#/components/schemas/ApprovalRequest'
       responses:
         '200':
-          description: Already approved, or the object was already watched; the existing entry.
+          description: |
+            Already approved, the object was already watched (the existing entry), or an `update` proposal
+            applied to the existing entry (the updated entry).
           headers:
             X-Request-ID:
               $ref: '#/components/headers/X-Request-ID'
@@ -1186,8 +1197,11 @@ components:
       description: |
         Why the rules selected the object: `close_pass` (inside the warning distance, 5 LD by default),
         `hazardous_close_pass` (potentially hazardous and inside 20 LD), `fast_close_pass` (at least
-        30 km/s and inside 20 LD), `large_object` (at least 1 km across and inside 50 LD).
-      enum: [close_pass, hazardous_close_pass, fast_close_pass, large_object]
+        30 km/s and inside 20 LD), `large_object` (at least 1 km across and inside 50 LD). For `update`
+        proposals (ADR 0008) also `inside_alert_threshold` (the pass comes inside the entry's alert
+        threshold) and `priority_escalation` (the pass deserves a higher priority than the entry has).
+      enum: [close_pass, hazardous_close_pass, fast_close_pass, large_object, inside_alert_threshold,
+             priority_escalation]
     ProposalMetrics:
       type: object
       description: The pass the proposal is based on, as it was when the proposal was made.
@@ -1223,6 +1237,21 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/ProposalTrigger'
+    ProposalKind:
+      type: string
+      enum: [watch, update]
+      description: |
+        `watch`: start watching an object that isn't on the watchlist (ADR 0004). `update`: change how a
+        watched object is watched, raising its priority or acting on a pass inside its alert threshold
+        (ADR 0008).
+    WatchSettings:
+      type: object
+      required: [priority, alert_threshold_ld]
+      properties:
+        priority:
+          $ref: '#/components/schemas/Priority'
+        alert_threshold_ld:
+          type: [number, 'null']
     ProposalSource:
       type: string
       enum: [agent, llm, rules]
@@ -1261,9 +1290,9 @@ components:
           description: Why the agent decided it is not worth watching.
     WatchlistProposal:
       type: object
-      required: [id, neo_reference_id, name, status, reason, metrics_snapshot, source, provider, model,
-                 suggested_priority, suggested_alert_threshold_ld, trace, created_at, updated_at, decided_at,
-                 watchlist_entry_id]
+      required: [id, neo_reference_id, name, kind, current, status, reason, metrics_snapshot, source, provider,
+                 model, suggested_priority, suggested_alert_threshold_ld, trace, created_at, updated_at,
+                 decided_at, watchlist_entry_id]
       properties:
         id:
           type: string
@@ -1272,11 +1301,18 @@ components:
           $ref: '#/components/schemas/NeoReferenceId'
         name:
           type: string
+        kind:
+          $ref: '#/components/schemas/ProposalKind'
+        current:
+          description: For `update` proposals, the entry's settings when the proposal was made; `null` for `watch`.
+          oneOf:
+            - $ref: '#/components/schemas/WatchSettings'
+            - type: 'null'
         status:
           $ref: '#/components/schemas/ProposalStatus'
         reason:
           type: string
-          description: Why the object is worth watching, in one or two sentences.
+          description: Why the object is worth watching, or the change worth making, in one or two sentences.
         metrics_snapshot:
           $ref: '#/components/schemas/ProposalMetrics'
         source:
@@ -1289,7 +1325,9 @@ components:
           type: [string, 'null']
           description: The LLM model behind `agent` or `llm`; `null` for `rules`.
         suggested_priority:
-          description: The agent's suggested priority for the watchlist entry; `null` unless `source` is `agent`.
+          description: |
+            The suggested priority for the watchlist entry: the agent's, or for an `update` proposal also the
+            rules'. `null` for `watch` proposals the rules made.
           oneOf:
             - $ref: '#/components/schemas/Priority'
             - type: 'null'
@@ -1357,7 +1395,7 @@ components:
         candidates:
           type: integer
           minimum: 0
-          description: Objects the rules selected and that are not watched yet.
+          description: Objects the rules selected, for new `watch` proposals and `update` proposals together.
         created:
           type: integer
           minimum: 0
@@ -1400,7 +1438,9 @@ components:
     ApprovalRequest:
       type: object
       additionalProperties: false
-      description: How to watch the object; every field is optional.
+      description: |
+        How to watch the object; every field is optional. Left out, `priority` is `medium` for a `watch`
+        proposal and the proposal's suggestion for an `update` (ADR 0008).
       properties:
         priority:
           $ref: '#/components/schemas/Priority'

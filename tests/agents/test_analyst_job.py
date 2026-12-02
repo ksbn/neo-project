@@ -194,3 +194,16 @@ def test_a_bad_horizon_setting_is_a_configuration_error():
     assert job.main([], settings=Settings({"ANALYST_HORIZON_DAYS": "0"}), make_chat=lambda _s: (None, "x"),
                     open_analyst=lambda *_a: (_ for _ in ()).throw(AssertionError("not reached")),
                     notifier=lambda _n: None) == job.ExitCode.CONFIG_ERROR
+
+
+
+def test_updates_read_as_changes_in_the_report_and_the_notification(conn, capsys):
+    from ..api.conftest import NEAR
+
+    seed(conn)
+    conn.execute("INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld) VALUES (%s, 'low', 2)",
+                 (NEAR,))
+    code, shown = run(conn, ["--rules-only", "--print"])
+    assert code == job.ExitCode.OK
+    assert "  ~ (2026 WN1): low -> critical (update): " in capsys.readouterr().out
+    assert shown[0].message.startswith("(2026 WN1) (update: critical)")

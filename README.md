@@ -211,6 +211,13 @@ agent's suggested priority and threshold, and **How it decided** (the agent's st
    both. Approving twice returns the same entry (`200`); an `Idempotency-Key` retry replays the `201`;
    the same key with a different body is `422`. A rejected proposal can't be approved (`409`).
 
+**Updates for watched objects** ([ADR 0008](docs/adr/0008-watchlist-update-proposals.md)): objects already on the
+watchlist get *update* proposals instead, when a pass comes inside the entry's alert threshold or deserves a
+higher priority than the entry has (the rules' scale: critical inside 1 LD or hazardous inside 5 LD; high
+inside 5 LD or hazardous inside 10 LD; medium hazardous or large; low otherwise). Priorities are only ever
+raised. The card shows the change ("low → critical"); **Apply update** changes the existing entry (an empty
+note or tags keep the entry's own).
+
 **On a schedule** ([ADR 0006](docs/adr/0006-scheduled-watchlist-analyst-and-dismissed-proposals.md)): with
 `ANALYST_ENABLED=true` in `.env`, the daily job runs `neo-analyst` after each successful pipeline run and shows
 a macOS notification when something needs your decision ("2 new proposals: Zoozve (high), …", or "Rules
