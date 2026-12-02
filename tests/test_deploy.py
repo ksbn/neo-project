@@ -59,3 +59,10 @@ def test_the_neon_copy_never_overwrites_and_never_echoes_the_url():
     script = read("scripts/copy_db_to_neon.sh")
     assert "already has $existing tables" in script and "exit 3" in script
     assert "-e NEON_URL" in script and 'echo "$NEON_URL"' not in script and "set -x" not in script
+
+
+def test_the_neon_copy_accepts_what_people_paste_and_rejects_the_rest():
+    """Neon's Connect dialog offers the bare string and a "psql '...'" snippet; both must work."""
+    script = read("scripts/copy_db_to_neon.sh")
+    assert 'url="${url#psql }"' in script and "postgres://*|postgresql://*) ;;" in script
+    assert "That isn't a connection string" in script and 'export NEON_URL="$url"' in script

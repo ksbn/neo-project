@@ -12,6 +12,21 @@ cd "$(dirname "$0")/.."
 : "${NEON_URL:?Set NEON_URL to the direct connection string from the Neon console, see docs/deploy.md}"
 set -a; source .env; set +a
 
+# Accept what people actually copy from Neon's Connect dialog: the bare string, or the "psql '...'" snippet,
+# with stray spaces or quotes around it. Anything else is not a connection string (psql would then look for a
+# local server and fail with a confusing "socket" error).
+url="$NEON_URL"
+url="${url#"${url%%[![:space:]]*}"}"; url="${url%"${url##*[![:space:]]}"}"   # trim surrounding whitespace
+url="${url#psql }"
+url="${url#\'}"; url="${url%\'}"; url="${url#\"}"; url="${url%\"}"
+case "$url" in
+    postgres://*|postgresql://*) ;;
+    *) echo "That isn't a connection string: it must start with postgresql:// (Neon: Connect -> copy the" \
+            "connection string, connection pooling off)." >&2
+       exit 2 ;;
+esac
+export NEON_URL="$url"
+
 neon_psql() {  # psql against Neon; arguments after the function name go to psql
     docker run --rm -i -e NEON_URL postgres:17 sh -c 'exec psql "$NEON_URL" "$@"' psql "$@"
 }
