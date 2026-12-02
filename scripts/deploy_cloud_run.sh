@@ -20,6 +20,10 @@ if grep -qE '^(DB_PASSWORD|AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET): *""' "$ENV_F
     echo "$ENV_FILE still has empty DB_PASSWORD / AUTH_PASSWORD_HASH / AUTH_SESSION_SECRET." >&2
     exit 2
 fi
+if grep -qE '^DB_HOST: *"ep-example-' "$ENV_FILE"; then
+    echo "$ENV_FILE still has the template's example DB_HOST: use your Neon PGHOST (Connect -> Parameters only)." >&2
+    exit 2
+fi
 
 # One instance at most: the cost stays at zero when idle, and the per-client rate limits live in memory.
 gcloud run deploy "$SERVICE" \
@@ -33,5 +37,13 @@ gcloud run deploy "$SERVICE" \
     --memory 512Mi \
     --timeout 120 \
     --quiet
+
+# Each deploy stores a ~330 MB image in Artifact Registry ("cloud-run-source-deploy"), and its free storage is
+# small: keep only the last two images (deploy/artifact-cleanup-policy.json; Keep rules win over Delete, and
+# Google applies the policy about once a day). Best effort: a failure here never fails the deploy.
+if ! gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+        --location "$REGION" --policy deploy/artifact-cleanup-policy.json --no-dry-run --quiet >/dev/null 2>&1; then
+    echo "Note: could not set the image cleanup policy; old images may slowly use storage (see docs/deploy.md)." >&2
+fi
 
 gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)'

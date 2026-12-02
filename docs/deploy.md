@@ -47,7 +47,14 @@ The password itself is never stored. To change it later, run this again and rede
    <https://console.cloud.google.com>. Cloud Run needs a **billing account** (a card); a single-operator
    dashboard that scales to zero stays inside the free tier. Optional but sensible: Billing → **Budgets &
    alerts** → a $1 budget with an email alert.
-2. Install the Google Cloud CLI (`brew install --cask google-cloud-sdk`), then:
+
+   New accounts start on the **Free Trial** (90 days or $300 of credit, no automatic charges). Before it ends,
+   **upgrade to a paid (pay-as-you-go) account**, or the service is stopped and later deleted (your data is in
+   Neon and stays). After upgrading, usage inside the Always Free tier is still not charged.
+2. Install the Google Cloud CLI: `brew install --cask google-cloud-sdk`, or, on an older macOS where Homebrew
+   compiles dependencies for a long time, Google's installer
+   (`google-cloud-cli-darwin-x86_64.tar.gz` or `-arm.tar.gz` from
+   <https://cloud.google.com/sdk/docs/install>, then `./google-cloud-sdk/install.sh`). Then:
 
    ```bash
    gcloud auth login
@@ -71,6 +78,10 @@ The password itself is never stored. To change it later, run this again and rede
 
    It prints the URL (`https://astraea-....run.app`). Open it: you get the login page. Run the same command
    after every change you want live.
+
+It also sets a cleanup policy on the image repository (`deploy/artifact-cleanup-policy.json`): only the last two
+images are kept, so storage stays inside the free allowance. If the script prints that it could not set it, set
+it once by hand in the console: Artifact Registry → `cloud-run-source-deploy` → Edit → Cleanup policies.
 
 What the script sets: at most **one instance** and none when idle (cost stays at zero; the first request
 after a quiet spell takes a few seconds), 512 MiB, and `--allow-unauthenticated`. That last one only means
@@ -112,6 +123,9 @@ The Streamlit dashboard is gone from the code. Remove what the temporary deploym
 |---|---|
 | The service doesn't start; logs say `AUTH_REQUIRED is true but AUTH_PASSWORD_HASH is not set` | The login values are missing from `deploy/cloudrun.env.yaml`. |
 | `Could not connect to PostgreSQL` | A wrong Neon value, or `DB_SSLMODE` isn't `require`. |
+| `password authentication failed` although the password is right | `DB_HOST` is wrong (e.g. still the template's `ep-example-…`): Neon answers for any host in the region, then rejects the login. Use `PGHOST` from Connect → Parameters only. |
+| Cloud Build: `…-compute@developer.gserviceaccount.com does not have storage.objects.get access` | New projects don't grant the build account access to the uploaded source. Once: `gcloud projects add-iam-policy-binding PROJECT_ID --member="serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com" --role="roles/run.builder"`, then deploy again. |
 | Sign-in works but you're sent back to the login page | The browser blocked the cookie: the app must be opened over `https://` (Cloud Run always is). |
 | The workflow is skipped | The `DEPLOYED` variable isn't `true`. |
+| `pq: SCRAM-SHA-256 error: ... iteration count: "i=1"` | dbmate was used against Neon; its Go driver can't sign in there. The workflow uses `python -m planetary_defense.infrastructure.migrate` instead (same files and `schema_migrations` table). |
 | Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |

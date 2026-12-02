@@ -42,6 +42,7 @@ def test_the_deploy_script_keeps_cost_and_exposure_bounded():
     for flag in ("--min-instances 0", "--max-instances 1", "--env-vars-file", "--allow-unauthenticated"):
         assert flag in script, flag
     assert "AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET" in script  # refuses to deploy with empty login values
+    assert "^DB_HOST: *\"ep-example-" in script  # nor with the template's example database host
 
 
 def test_the_scheduled_run_is_off_until_deployed_and_never_prints_the_database_url():
@@ -51,7 +52,9 @@ def test_the_scheduled_run_is_off_until_deployed_and_never_prints_the_database_u
     assert workflow["permissions"] == {"contents": "read"}
     assert job["env"]["DB_SSLMODE"] == "require" and job["env"]["DB_PASSWORD"] == "${{ secrets.DB_PASSWORD }}"
     steps = "\n".join(str(s.get("run", "")) for s in job["steps"])
-    assert 'echo "::add-mask::$DATABASE_URL"' in steps
+    # dbmate can't sign in to Neon; the libpq migrator does, and no database URL is ever built from the secrets
+    assert "python -m planetary_defense.infrastructure.migrate --dir db/migrations" in steps
+    assert "dbmate" not in steps and "DATABASE_URL" not in steps
     assert "neo-pipeline --start" in steps and "neo-analyst --print --no-notify" in steps
 
 
@@ -59,3 +62,28 @@ def test_the_neon_copy_never_overwrites_and_never_echoes_the_url():
     script = read("scripts/copy_db_to_neon.sh")
     assert "already has $existing tables" in script and "exit 3" in script
     assert "-e NEON_URL" in script and 'echo "$NEON_URL"' not in script and "set -x" not in script
+
+
+def test_the_neon_copy_accepts_what_people_paste_and_rejects_the_rest():
+    """Neon's Connect dialog offers the bare string and a "psql '...'" snippet; both must work."""
+    script = read("scripts/copy_db_to_neon.sh")
+    assert 'url="${url#psql }"' in script and "postgres://*|postgresql://*) ;;" in script
+    assert "That isn't a connection string" in script and 'export NEON_URL="$url"' in script
+
+
+def test_old_images_are_cleaned_up_without_risking_the_deploy():
+    import json
+
+    policy = json.loads(read("deploy/artifact-cleanup-policy.json"))
+    keep = next(rule for rule in policy if rule["action"]["type"] == "Keep")
+    assert keep["mostRecentVersions"]["keepCount"] == 2
+    script = read("scripts/deploy_cloud_run.sh")
+    assert "set-cleanup-policies cloud-run-source-deploy" in script and "--no-dry-run" in script
+    assert "if ! gcloud artifacts repositories set-cleanup-policies" in script  # a failure only warns
+
+
+def test_the_cloud_build_upload_never_includes_secrets_or_local_folders():
+    ignored = read(".gcloudignore").splitlines()
+    for path in (".env", ".env.*", "deploy/cloudrun.env.yaml", "venv/", ".git", ".claude/", ".taste-skill/"):
+        assert path in ignored, path
+    assert "#!include:.gitignore" in ignored

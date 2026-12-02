@@ -1,0 +1,18 @@
+# What `gcloud run deploy --source .` must NOT upload to Cloud Build. The image only needs pyproject.toml,
+# README.md, openapi.yaml and src/ (see Dockerfile); secrets and local folders never leave this machine.
+.gcloudignore
+.git
+.github
+#!include:.gitignore
+.env
+.env.*
+deploy/cloudrun.env.yaml
+venv/
+.venv/
+tests/
+docs/
+db/
+briefings/
+.claude/
+.agents/
+.taste-skill/

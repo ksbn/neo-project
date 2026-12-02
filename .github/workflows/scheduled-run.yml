@@ -32,7 +32,6 @@ jobs:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       GROQ_MODEL: ${{ vars.GROQ_MODEL || 'openai/gpt-oss-120b' }}
       ANALYST_HORIZON_DAYS: ${{ vars.ANALYST_HORIZON_DAYS || '3653' }}
-      DBMATE_IMAGE: ghcr.io/amacneil/dbmate:2.37.0
 
     steps:
       - uses: actions/checkout@v4
@@ -45,20 +44,10 @@ jobs:
       - name: Install
         run: pip install .
 
+      # dbmate can't sign in to Neon (its Go driver rejects Neon's SCRAM iteration count), so new migrations are
+      # applied by the dbmate-compatible migrator over libpq: same files, same schema_migrations table, strict order.
       - name: Apply new migrations
-        run: |
-          DATABASE_URL="$(python - <<'PY'
-          import os
-          from urllib.parse import quote
-          e = os.environ
-          print(f"postgres://{quote(e['DB_USER'], safe='')}:{quote(e['DB_PASSWORD'], safe='')}"
-                f"@{e['DB_HOST']}:{e['DB_PORT']}/{e['DB_NAME']}?sslmode=require")
-          PY
-          )"
-          echo "::add-mask::$DATABASE_URL"
-          export DATABASE_URL
-          docker run --rm -e DATABASE_URL -v "$GITHUB_WORKSPACE/db/migrations:/db/migrations" \
-            "$DBMATE_IMAGE" --no-dump-schema -d /db/migrations up --strict
+        run: python -m planetary_defense.infrastructure.migrate --dir db/migrations
 
       - name: Pipeline (the last three days)
         run: neo-pipeline --start "$(date -u -d '2 days ago' +%F)" --end "$(date -u +%F)"
