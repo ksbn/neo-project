@@ -1,7 +1,8 @@
-"""The ``watchlist_proposals`` table and approval into ``watchlist`` (ADR 0004).
+"""The ``watchlist_proposals`` table and approval into ``watchlist`` (ADR 0004, ADR 0008).
 
-Satisfies :class:`application.ports.ProposalStore`. Analysis only inserts or refreshes ``pending`` rows;
-:meth:`ProposalRepository.approve` is the only code here that writes ``watchlist``.
+Satisfies :class:`application.ports.ProposalStore`. Analysis only inserts or refreshes proposals;
+:meth:`ProposalRepository.approve` is the only code here that writes ``watchlist``: it adds the entry of a
+``watch`` proposal, or changes the existing entry for an ``update``.
 
 Every state change runs in one transaction with the proposal row locked (``FOR UPDATE``), so two
 approvals or an approval and a rejection of the same proposal queue up instead of racing. The table's
@@ -25,9 +26,11 @@ from planetary_defense.domain.errors import InvalidTransition, NotFound
 from planetary_defense.domain.proposals import (
     ApprovalChoice,
     Candidate,
+    ProposalKind,
     ProposalStatus,
     Reason,
     WatchlistProposal,
+    WatchSettings,
 )
 from planetary_defense.infrastructure.catalog_repository import (
     ENTRY_COLUMNS,
@@ -45,7 +48,7 @@ from planetary_defense.infrastructure.repository import _storage_error
 _COLUMNS: Final = """
     p.id::text, p.neo_reference_id, a.name, p.status, p.reason, p.metrics_snapshot, p.source, p.provider,
     p.model, p.suggested_priority, p.suggested_alert_threshold_ld, p.trace, p.created_at, p.updated_at, p.decided_at,
-    CASE WHEN p.status = 'approved' THEN w.id::text END
+    CASE WHEN p.status = 'approved' THEN w.id::text END, p.kind, p.current_priority, p.current_alert_threshold_ld
 """
 _FROM: Final = """
     FROM watchlist_proposals p
@@ -56,9 +59,16 @@ _FROM: Final = """
 
 def _proposal(r: Sequence[Any]) -> WatchlistProposal:
     (pid, ref, name, status, reason, metrics, source, provider, model, priority, threshold, trace, created, updated,
-     decided, entry_id) = r
+     decided, entry_id, kind, current_priority, current_threshold) = r
+    current = WatchSettings(current_priority, current_threshold) if current_priority is not None else None
     return WatchlistProposal(pid, ref, name, ProposalStatus(status), reason, metrics, source, provider, model,
-                             priority, threshold, list(trace or []), created, updated, decided, entry_id)
+                             priority, threshold, list(trace or []), created, updated, decided, entry_id, kind, current)
+
+
+def _current_values(candidate: Candidate) -> tuple[Any, ...]:
+    """kind, current_priority, current_alert_threshold_ld for a candidate."""
+    c = candidate.current
+    return (candidate.kind, c.priority if c else None, c.alert_threshold_ld if c else None)
 
 
 def _reason_values(reason: Reason) -> tuple[Any, ...]:
@@ -74,21 +84,22 @@ class ProposalRepository:
 
     # ------------------------------------------------------------------ analysis
 
-    def watched_ids(self) -> set[str]:
+    def watched_entries(self) -> dict[str, WatchSettings]:
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute("SELECT neo_reference_id FROM watchlist")
-                return {r[0] for r in cur.fetchall()}
+                cur.execute("SELECT neo_reference_id, priority, alert_threshold_ld FROM watchlist")
+                return {ref: WatchSettings(priority, threshold) for ref, priority, threshold in cur.fetchall()}
         except psycopg.Error as exc:
             raise _storage_error("Reading the watchlist", exc) from exc
 
-    def proposed_passes(self, neo_reference_ids: Sequence[str]) -> dict[str, dict[date, ProposalStatus]]:
+    def proposed_passes(self, neo_reference_ids: Sequence[str],
+                        kind: ProposalKind = "watch") -> dict[str, dict[date, ProposalStatus]]:
         if not neo_reference_ids:
             return {}
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 cur.execute("SELECT neo_reference_id, basis_date, status FROM watchlist_proposals "
-                            "WHERE neo_reference_id = ANY(%s)", (list(neo_reference_ids),))
+                            "WHERE neo_reference_id = ANY(%s) AND kind = %s", (list(neo_reference_ids), kind))
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             raise _storage_error("Reading proposals", exc) from exc
@@ -104,28 +115,29 @@ class ProposalRepository:
         query = """
             INSERT INTO watchlist_proposals (neo_reference_id, basis_date, metrics_snapshot, reason, source,
                                              provider, model, suggested_priority, suggested_alert_threshold_ld, trace,
-                                             status, decided_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                                             kind, current_priority, current_alert_threshold_ld, status, decided_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     CASE WHEN %s = 'dismissed' THEN clock_timestamp() END)
             ON CONFLICT DO NOTHING
             RETURNING id::text
         """
         return self._write(query, (candidate.neo_reference_id, candidate.approach_date, Jsonb(candidate.metrics()),
-                                   *_reason_values(reason), status.value, status.value))
+                                   *_reason_values(reason), *_current_values(candidate), status.value, status.value))
 
     def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
         query = """
             UPDATE watchlist_proposals
             SET basis_date = %s, metrics_snapshot = %s, reason = %s, source = %s, provider = %s, model = %s,
-                suggested_priority = %s, suggested_alert_threshold_ld = %s, trace = %s, updated_at = clock_timestamp()
-            WHERE neo_reference_id = %s AND status = 'pending'
+                suggested_priority = %s, suggested_alert_threshold_ld = %s, trace = %s,
+                current_priority = %s, current_alert_threshold_ld = %s, updated_at = clock_timestamp()
+            WHERE neo_reference_id = %s AND status = 'pending' AND kind = %s
               AND NOT EXISTS (SELECT 1 FROM watchlist_proposals q
-                              WHERE q.neo_reference_id = %s AND q.basis_date = %s)
+                              WHERE q.neo_reference_id = %s AND q.basis_date = %s AND q.kind = %s)
             RETURNING id::text
         """
-        ref = candidate.neo_reference_id
+        ref, (kind, current_priority, current_threshold) = candidate.neo_reference_id, _current_values(candidate)
         return self._write(query, (candidate.approach_date, Jsonb(candidate.metrics()), *_reason_values(reason),
-                                   ref, ref, candidate.approach_date))
+                                   current_priority, current_threshold, ref, kind, ref, candidate.approach_date, kind))
 
     def _write(self, query: str, params: Sequence[Any]) -> WatchlistProposal | None:
         try:
@@ -164,14 +176,16 @@ class ProposalRepository:
             raise NotFound(f"No watchlist proposal with ID {proposal_id}.")
         return _proposal(row)
 
-    def _lock(self, cur: psycopg.Cursor[Any], proposal_id: str) -> tuple[str, ProposalStatus, str]:
-        """Lock the proposal row; (object id, status, reason)."""
-        cur.execute("SELECT neo_reference_id, status, reason FROM watchlist_proposals WHERE id = %s FOR UPDATE",
-                    (proposal_id,))
+    def _lock(self, cur: psycopg.Cursor[Any], proposal_id: str) -> tuple[str, ProposalStatus, str, ProposalKind,
+                                                                         WatchSettings | None]:
+        """Lock the proposal row; (object id, status, reason, kind, suggestion for an update)."""
+        cur.execute("SELECT neo_reference_id, status, reason, kind, suggested_priority, suggested_alert_threshold_ld "
+                    "FROM watchlist_proposals WHERE id = %s FOR UPDATE", (proposal_id,))
         row = cur.fetchone()
         if row is None:
             raise NotFound(f"No watchlist proposal with ID {proposal_id}.")
-        return row[0], ProposalStatus(row[1]), row[2]
+        suggestion = WatchSettings(row[4], row[5]) if row[4] is not None else None
+        return row[0], ProposalStatus(row[1]), row[2], row[3], suggestion
 
     def _entry_of(self, cur: psycopg.Cursor[Any], neo_reference_id: str, lock: bool = False) -> WatchlistEntry | None:
         suffix = " FOR UPDATE OF w" if lock else ""
@@ -183,8 +197,8 @@ class ProposalRepository:
     # ------------------------------------------------------------------ decisions
 
     def approve(self, proposal_id: str, choice: ApprovalChoice, claim: IdempotencyClaim | None) -> ApprovalOutcome:
-        """pending or dismissed -> approved (adding or linking the watchlist entry); approved -> no-op;
-        rejected -> 409."""
+        """pending or dismissed -> approved: a ``watch`` adds (or links) the watchlist entry, an ``update`` changes
+        the existing one; approved -> no-op; rejected -> 409; an update whose entry is gone -> 409."""
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 if claim is not None:
@@ -192,18 +206,23 @@ class ProposalRepository:
                     if stored is not None:
                         status, body = stored
                         return ApprovalOutcome(entry_from_json(body), created=status == 201, replayed=True)
-                ref, status, reason = self._lock(cur, proposal_id)
+                ref, status, reason, kind, suggestion = self._lock(cur, proposal_id)
                 if status is ProposalStatus.REJECTED:
                     raise InvalidTransition("The proposal was rejected, so it cannot be approved.")
                 entry = self._entry_of(cur, ref, lock=True)
                 created = False
-                if status in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):
+                if kind == "update" and status is not ProposalStatus.APPROVED:
+                    if entry is None:
+                        raise InvalidTransition("The object is no longer on the watchlist, so there is nothing to "
+                                                "update.")
+                    entry = self._apply_update(cur, proposal_id, entry, choice, suggestion)
+                elif status in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):
                     if entry is None:
                         cur.execute(
                             f"WITH w AS (INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld, "  # type: ignore[arg-type]
                             f"note, tags, proposal_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *) "
                             f"SELECT {ENTRY_COLUMNS} FROM w JOIN asteroids a USING (neo_reference_id)",
-                            (ref, choice.priority, choice.alert_threshold_ld, (choice.note or reason)[:500],
+                            (ref, choice.priority or "medium", choice.alert_threshold_ld, (choice.note or reason)[:500],
                              list(choice.tags), proposal_id))
                         row = cur.fetchone()
                         assert row is not None  # an INSERT ... RETURNING returns its row or raises
@@ -224,11 +243,28 @@ class ProposalRepository:
         except psycopg.Error as exc:
             raise _storage_error("Approving a proposal", exc) from exc
 
+    def _apply_update(self, cur: psycopg.Cursor[Any], proposal_id: str, entry: WatchlistEntry,
+                      choice: ApprovalChoice, suggestion: WatchSettings | None) -> WatchlistEntry:
+        """Change the existing entry (ADR 0008): the choice, else the suggestion, else what the entry has."""
+        priority = choice.priority or (suggestion.priority if suggestion else None) or entry.priority.value
+        threshold = choice.alert_threshold_ld
+        if threshold is None:
+            threshold = (suggestion.alert_threshold_ld if suggestion and suggestion.alert_threshold_ld is not None
+                         else entry.alert_threshold_ld)
+        cur.execute("UPDATE watchlist SET priority = %s, alert_threshold_ld = %s, note = COALESCE(%s, note), "
+                    "tags = CASE WHEN %s THEN %s ELSE tags END WHERE id = %s",
+                    (priority, threshold, choice.note, bool(choice.tags), list(choice.tags), entry.id))
+        cur.execute("UPDATE watchlist_proposals SET status = 'approved', decided_at = clock_timestamp(), "
+                    "updated_at = clock_timestamp() WHERE id = %s", (proposal_id,))
+        updated = self._entry_of(cur, entry.neo_reference_id)
+        assert updated is not None  # locked above
+        return updated
+
     def reject(self, proposal_id: str) -> WatchlistProposal:
         """pending or dismissed -> rejected; rejected -> no-op; approved -> 409."""
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                _, status, _ = self._lock(cur, proposal_id)
+                _, status, _, _, _ = self._lock(cur, proposal_id)
                 if status is ProposalStatus.APPROVED:
                     raise InvalidTransition("The proposal was approved; remove the watchlist entry instead.")
                 if status in (ProposalStatus.PENDING, ProposalStatus.DISMISSED):

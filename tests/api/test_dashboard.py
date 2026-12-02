@@ -120,3 +120,11 @@ def test_the_analyst_panel_sends_the_chosen_horizon():
     page = (STATIC / "index.html").read_text()
     assert 'id="horizon"' in page and 'value="3653"' in page
     assert "horizon_days: horizonDays" in SOURCES["proposals.js"]
+
+
+def test_update_proposals_read_as_changes_in_the_dashboard():
+    """ADR 0008: an update shows the change and applies to the existing entry."""
+    js = SOURCES["proposals.js"]
+    for marker in ('p.kind === "update"', "↑ Update · watched", "↑ Apply update", "Apply update to the watched entry",
+                   "Note (empty: keep the entry's note)", "inside_alert_threshold", "priority_escalation"):
+        assert marker in js, marker

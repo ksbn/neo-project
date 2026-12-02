@@ -45,6 +45,7 @@ from planetary_defense.domain.proposals import (
     WatchlistProposal,
     most_significant,
     rule_reason,
+    update_candidate,
 )
 from planetary_defense.domain.units import km_to_ld
 
@@ -127,18 +128,23 @@ class WatchlistAnalyst:
                                    a.relative_velocity_km_s, diameter, p.is_potentially_hazardous,
                                    worst.get((p.neo_reference_id, a.close_approach_date)),
                                    c.triggers(miss, a.relative_velocity_km_s, diameter, p.is_potentially_hazardous)))
-        watched = self._store.watched_ids()
-        return [cand for cand in most_significant(found) if cand.neo_reference_id not in watched]
+        # Unwatched objects may become 'watch' proposals; watched ones 'update' proposals (ADR 0008).
+        watched = self._store.watched_entries()
+        to_watch = most_significant(f for f in found if f.neo_reference_id not in watched)
+        updates = most_significant(u for f in found if f.neo_reference_id in watched
+                                   if (u := update_candidate(f, watched[f.neo_reference_id], c)) is not None)
+        return sorted(to_watch + updates, key=lambda cand: (cand.rank, cand.neo_reference_id))
 
     # ------------------------------------------------------------------ analysis
 
     def analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365,
                 use_llm: bool = True) -> AnalysisOutcome:
         candidates = self.candidates(today, horizon_days)
-        known = self._store.proposed_passes([c.neo_reference_id for c in candidates])
+        known = {kind: self._store.proposed_passes([c.neo_reference_id for c in candidates if c.kind == kind], kind)
+                 for kind in ("watch", "update")}
         new, refresh, unchanged = [], [], 0
         for cand in candidates:
-            passes = known.get(cand.neo_reference_id, {})
+            passes = known[cand.kind].get(cand.neo_reference_id, {})
             if cand.approach_date in passes:
                 unchanged += 1  # this pass was already proposed: pending, approved or rejected
             elif ProposalStatus.PENDING in passes.values():
@@ -156,7 +162,10 @@ class WatchlistAnalyst:
                     decision.reason, "agent", self._chat.provider, self._chat.model, decision.priority,
                     decision.alert_threshold_ld, agent.trace_of(cand.neo_reference_id) if agent else ())
             elif not (agent and cand.neo_reference_id in agent.skipped):
-                reasons[cand.neo_reference_id] = Reason(rule_reason(cand), "rules")
+                # An update must say what to change, so the rules suggest it too (ADR 0008).
+                reasons[cand.neo_reference_id] = Reason(
+                    rule_reason(cand), "rules", suggested_priority=cand.suggested_priority,
+                    suggested_alert_threshold_ld=cand.current.alert_threshold_ld if cand.current else None)
 
         written: list[WatchlistProposal] = []
         created = updated = 0

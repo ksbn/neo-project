@@ -16,6 +16,8 @@ const TRIGGERS = {
   hazardous_close_pass: ["Hazardous · close", "trig-hazard"],
   fast_close_pass: ["Fast · close", "trig-fast"],
   large_object: ["Large object", "trig-large"],
+  inside_alert_threshold: ["Inside your alert", "trig-close"],
+  priority_escalation: ["More urgent", "trig-hazard"],
 };
 const TABS = [["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["dismissed", "Dismissed"]];
 
@@ -45,7 +47,17 @@ function sourceBadge(p) {
 
 function suggestion(p) {
   if (!p.suggested_priority) return null;
-  return el("div", { class: "suggests" }, el("span", { class: "muted" }, "Agent suggests "),
+  const who = p.source === "agent" ? "Agent suggests " : "Rules suggest ";
+  if (p.kind === "update" && p.current) {  // ADR 0008: show the change to the watched entry
+    const ld = p.suggested_alert_threshold_ld;
+    const thresholdChange = ld !== null && ld !== p.current.alert_threshold_ld
+      ? ` · alert ${p.current.alert_threshold_ld ?? "none"} → ${ld} LD` : "";
+    return el("div", { class: "suggests" }, el("span", { class: "muted" }, who),
+      el("span", { class: `prio prio-${p.current.priority}` }, p.current.priority), el("span", { class: "arrow" }, "→"),
+      el("span", { class: `prio prio-${p.suggested_priority}` }, p.suggested_priority),
+      thresholdChange ? el("span", { class: "muted" }, thresholdChange) : null);
+  }
+  return el("div", { class: "suggests" }, el("span", { class: "muted" }, who),
     el("span", { class: `prio prio-${p.suggested_priority}` }, p.suggested_priority),
     p.suggested_alert_threshold_ld !== null ? el("span", { class: "muted" }, ` · alert ≤ ${p.suggested_alert_threshold_ld} LD`) : null);
 }
@@ -147,6 +159,8 @@ export class ProposalsPanel {
     const error = el("div", { class: "card-error", role: "alert" });
     const actions = el("div", { class: "card-actions" });
     const node = el("article", { class: ["prop-card", `status-${p.status}`], dataset: { id: p.id }, "aria-label": `Proposal: ${p.name}` },
+      p.kind === "update" ? el("div", { class: "kind-update", title: "Already on your watchlist: a change to how it is watched" },
+        "↑ Update · watched") : null,
       el("header", {},
         el("button", { class: "prop-name", type: "button", title: "Open the detail drawer", onclick: () => this.onOpen(p.neo_reference_id) }, p.name),
         sourceBadge(p)),
@@ -184,7 +198,7 @@ export class ProposalsPanel {
       title: dismissed ? "Agree with the agent: never propose this pass" : null }, "Reject");
     const approve = el("button", { class: ["btn", "small", dismissed ? "ghost" : "primary"], type: "button",
       title: dismissed ? "Overrule the agent and watch it" : null, onclick: () => this.openApproval(p) },
-      dismissed ? "★ Approve anyway…" : "★ Approve…");
+      p.kind === "update" ? (dismissed ? "↑ Apply anyway…" : "↑ Apply update…") : dismissed ? "★ Approve anyway…" : "★ Approve…");
     const confirm = () => clear(box, el("span", { class: "muted" }, "Reject this pass for good?"),
       el("button", { class: ["btn", "small", "danger"], type: "button", onclick: (e) => this.reject(p, e.target, error) }, "Reject"),
       el("button", { class: ["btn", "small", "ghost"], type: "button", onclick: () => this.drawActions(p, box, error) }, "Keep"));
@@ -258,14 +272,15 @@ export class ProposalsPanel {
     this.tags = [];
     const field = (key, label, control, extra) => el("div", { class: "field", dataset: { field: key } },
       el("div", { class: "label" }, label), control, extra, el("p", { class: "field-error", id: `aerr-${key}`, hidden: true }));
-    const suggestedLd = p.suggested_alert_threshold_ld;
+    const isUpdate = p.kind === "update";
+    const suggestedLd = p.suggested_alert_threshold_ld ?? (isUpdate ? p.current?.alert_threshold_ld ?? null : null);
     const thresholdOn = el("input", { type: "checkbox", checked: suggestedLd !== null, "aria-label": "Set an alert threshold" });
     const thresholdNum = el("input", { type: "number", step: "any", value: suggestedLd ?? 10, disabled: suggestedLd === null,
       "aria-label": "Alert threshold in lunar distances", "aria-describedby": "aerr-alert_threshold_ld" });
     thresholdOn.addEventListener("change", () => { thresholdNum.disabled = !thresholdOn.checked; });
     const note = el("textarea", { "aria-describedby": "aerr-note" });
     const overrule = p.status === "dismissed";  // the reason is why the agent skipped it: not a note to keep
-    note.value = overrule ? "" : p.reason.slice(0, 500);
+    note.value = overrule || isUpdate ? "" : p.reason.slice(0, 500);  // an update keeps the entry's note unless typed
     const counter = el("div", { class: "counter" }, `${note.value.length} / 500`);
     note.addEventListener("input", () => {
       counter.textContent = `${note.value.length} / 500`;
@@ -280,21 +295,26 @@ export class ProposalsPanel {
     });
     this.inputs = { thresholdOn, thresholdNum, note };
     this.banner = el("div", { role: "alert" });
-    this.submitBtn = el("button", { class: ["btn", "primary"], type: "submit" }, "★ Approve and watch");
+    this.submitBtn = el("button", { class: ["btn", "primary"], type: "submit" }, isUpdate ? "↑ Apply update" : "★ Approve and watch");
     const suggested = p.suggested_priority ?? (p.metrics_snapshot.alert_level === "critical" ? "critical"
       : p.metrics_snapshot.triggers.includes("close_pass") ? "high" : "medium");
-    const byAgent = p.suggested_priority ? el("span", { class: "muted" }, " · suggested by the agent") : null;
+    const byAgent = p.suggested_priority
+      ? el("span", { class: "muted" }, ` · suggested by the ${p.source === "agent" ? "agent" : "rules"}`) : null;
     const form = el("form", { class: "form", novalidate: true, onsubmit: (e) => { e.preventDefault(); this.approve(); } },
       el("div", { class: "approve-for" }, el("b", {}, p.name), " ", sourceBadge(p)),
       field("priority", el("span", {}, "Priority", byAgent), el("div", { class: "segmented", role: "radiogroup", "aria-describedby": "aerr-priority" },
         PRIORITIES.map((v) => el("label", {}, el("input", { type: "radio", name: "a-priority", value: v, checked: v === suggested }), v)))),
       field("alert_threshold_ld", "Flag passes closer than (lunar distances)", el("div", { class: "threshold compact" }, thresholdOn, thresholdNum)),
-      field("note", overrule ? "Note (why you are watching it)" : "Note (starts as the analyst's reason)", note, counter),
-      field("tags", "Tags (lower-case, up to 5)", this.tagBox),
+      field("note", isUpdate ? "Note (empty: keep the entry's note)" : overrule ? "Note (why you are watching it)"
+        : "Note (starts as the analyst's reason)", note, counter),
+      field("tags", isUpdate ? "Tags (empty: keep the entry's tags)" : "Tags (lower-case, up to 5)", this.tagBox),
       this.banner,
-      el("div", { class: "actions" }, el("span", { class: "muted" }, "Nothing is watched until you approve."),
+      el("div", { class: "actions" }, el("span", { class: "muted" },
+        isUpdate ? `Currently ${p.current?.priority ?? "?"}; nothing changes until you apply.` : "Nothing is watched until you approve."),
         el("div", {}, el("button", { class: ["btn", "ghost"], type: "button", onclick: () => this.dialog.close() }, "Cancel"), " ", this.submitBtn)));
-    clear(this.dialog, el("h2", { id: "approve-dialog-title" }, overrule ? "Approve anyway (overrule the agent)" : "Approve proposal"),
+    const title = isUpdate ? (overrule ? "Apply anyway (overrule the agent)" : "Apply update to the watched entry")
+      : overrule ? "Approve anyway (overrule the agent)" : "Approve proposal";
+    clear(this.dialog, el("h2", { id: "approve-dialog-title" }, title),
       overrule ? el("p", { class: "muted" }, "The agent dismissed it: ", p.reason) : null, form);
     this.dialog.showModal();
     this.dialog.querySelector("input[name=a-priority]:checked")?.focus();
@@ -339,7 +359,9 @@ export class ProposalsPanel {
       const res = await this.send(this.body());
       const entry = res.data;
       const linked = res.status === 200;
-      this.toast(linked ? `★ ${entry.name} was already watched; the proposal is linked to that entry.`
+      this.toast(this.proposal.kind === "update" ? `↑ Updated ${entry.name}: now ${entry.priority}`
+        + (entry.alert_threshold_ld !== null ? `, alert ≤ ${entry.alert_threshold_ld} LD` : "") + "."
+        : linked ? `★ ${entry.name} was already watched; the proposal is linked to that entry.`
         : `★ Now watching ${entry.name}${res.headers.get("Idempotent-Replayed") === "true" ? " (replayed, no duplicate)" : ""}.`);
       this.key = newKey();
       this.dialog.close();

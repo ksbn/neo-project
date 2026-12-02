@@ -323,7 +323,9 @@ class TrajectoryOut(_Out):
 
 ProposalStatusName = Literal["pending", "approved", "rejected", "dismissed"]
 ProviderName = Literal["openrouter", "gemini", "groq", "ollama"]
-TriggerName = Literal["close_pass", "hazardous_close_pass", "fast_close_pass", "large_object"]
+TriggerName = Literal["close_pass", "hazardous_close_pass", "fast_close_pass", "large_object",
+                      "inside_alert_threshold", "priority_escalation"]
+KindName = Literal["watch", "update"]
 
 
 class AnalyzeRequestIn(BaseModel):
@@ -337,7 +339,7 @@ class AnalyzeRequestIn(BaseModel):
 class ApprovalRequestIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    priority: PriorityName = "medium"
+    priority: PriorityName | None = None  # medium for a new entry, the suggestion for an update (ADR 0008)
     alert_threshold_ld: Annotated[float, Field(gt=0, le=100)] | None = None
     note: Annotated[str, Field(max_length=500)] | None = None
     tags: Annotated[list[Tag], Field(max_length=5)] = Field(default_factory=list)
@@ -376,10 +378,17 @@ class SkippedOut(_Out):
     reason: str
 
 
+class WatchSettingsOut(_Out):
+    priority: PriorityName
+    alert_threshold_ld: float | None
+
+
 class WatchlistProposalOut(_Out):
     id: str
     neo_reference_id: str
     name: str
+    kind: KindName
+    current: WatchSettingsOut | None
     status: ProposalStatusName
     reason: str
     metrics_snapshot: ProposalMetricsOut
@@ -396,7 +405,10 @@ class WatchlistProposalOut(_Out):
 
     @classmethod
     def of(cls, p: WatchlistProposal) -> WatchlistProposalOut:
-        return cls(id=p.id, neo_reference_id=p.neo_reference_id, name=p.name, status=p.status.value,
+        current = (WatchSettingsOut(priority=p.current.priority, alert_threshold_ld=p.current.alert_threshold_ld)
+                   if p.current else None)
+        return cls(id=p.id, neo_reference_id=p.neo_reference_id, name=p.name, kind=p.kind, current=current,
+                   status=p.status.value,
                    reason=p.reason, metrics_snapshot=ProposalMetricsOut.model_validate(p.metrics), source=p.source,
                    provider=p.provider, model=p.model, suggested_priority=p.suggested_priority,
                    suggested_alert_threshold_ld=p.suggested_alert_threshold_ld,

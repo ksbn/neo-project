@@ -587,3 +587,9 @@ html.has-video .horizon, html.has-poster .horizon { display: none; }
 .login-card p { margin: -6px 0 4px; }
 .login-card input { width: 100%; }
 .login-card .btn.primary { justify-self: stretch; padding: 10px 16px; }
+
+/* ---------------------------------------------------------------- update proposals (ADR 0008) */
+.kind-update { justify-self: start; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+               color: #071022; background: linear-gradient(90deg, var(--gold), #ffd9a0); border-radius: 999px; padding: 2px 10px; }
+.prop-card:has(.kind-update) { border-color: rgba(243, 196, 107, 0.35); }
+.suggests .arrow { color: var(--gold); font-weight: 700; }
