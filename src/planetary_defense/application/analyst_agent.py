@@ -28,6 +28,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.ports import ChatClient, ToolCall
 from planetary_defense.domain.catalog import ObjectDetail
 from planetary_defense.domain.errors import LlmUnavailable, NeoError
@@ -209,7 +210,8 @@ class Investigator:
                 out.failure = f"the agent used its {self._max_turns} turns"
                 break
             try:
-                turn = self._chat.chat(messages, TOOLS)
+                with telemetry.tracer.start_as_current_span("agent.turn", attributes={"astraea.turn": out.turns + 1}):
+                    turn = self._chat.chat(messages, TOOLS)
             except LlmUnavailable as exc:
                 out.failure = str(exc)
                 logger.warning("Investigation agent stopped after %d turns: %s", out.turns, exc)
@@ -226,7 +228,8 @@ class Investigator:
                     result: dict[str, Any] = {"error": "tool budget exhausted; stop now"}
                     out.failure = f"the agent used its {self._max_calls} tool calls"
                 else:
-                    result = self._dispatch(call, out)
+                    with telemetry.tracer.start_as_current_span("agent.tool", attributes={"astraea.tool": call.name}):
+                        result = self._dispatch(call, out)
                 messages.append({"role": "tool", "tool_call_id": call.id,
                                  "content": json.dumps(result, ensure_ascii=False)})
             if out.failure:

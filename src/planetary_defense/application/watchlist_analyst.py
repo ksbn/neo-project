@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Final
 
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.analyst_agent import AgentOutcome, Investigator
 from planetary_defense.application.ports import (
     ApprovalOutcome,
@@ -138,6 +140,31 @@ class WatchlistAnalyst:
     # ------------------------------------------------------------------ analysis
 
     def analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365,
+                use_llm: bool = True) -> AnalysisOutcome:
+        """One analysis run, traced and measured (ADR 0009); the work is in :meth:`_analyze`."""
+        with telemetry.tracer.start_as_current_span("watchlist_analyst.analyze") as span:
+            span.set_attributes({"astraea.max_proposals": max_proposals, "astraea.horizon_days": horizon_days,
+                                 "astraea.use_llm": use_llm})
+            started = time.perf_counter()
+            out = self._analyze(today, max_proposals=max_proposals, horizon_days=horizon_days, use_llm=use_llm)
+            run = {"source": out.source, "fallback": out.fallback_used}
+            telemetry.ANALYSIS_RUNS.add(1, run)
+            telemetry.ANALYSIS_DURATION.record(time.perf_counter() - started, run)
+            if out.agent_turns:
+                telemetry.AGENT_TURNS.record(out.agent_turns)
+            for proposal in out.proposals:
+                telemetry.PROPOSALS_WRITTEN.add(1, {"kind": proposal.kind, "status": "pending",
+                                                    "source": proposal.source})
+            for _ in out.skipped:
+                telemetry.PROPOSALS_WRITTEN.add(1, {"status": "dismissed", "source": "agent"})
+            span.set_attributes({"astraea.candidates": out.candidates, "astraea.created": out.created,
+                                 "astraea.updated": out.updated, "astraea.source": out.source,
+                                 "astraea.fallback": out.fallback_used, "astraea.agent_turns": out.agent_turns})
+            if out.fallback_reason:
+                span.add_event("rules stepped in", {"reason": out.fallback_reason})
+            return out
+
+    def _analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365,
                 use_llm: bool = True) -> AnalysisOutcome:
         candidates = self.candidates(today, horizon_days)
         known = {kind: self._store.proposed_passes([c.neo_reference_id for c in candidates if c.kind == kind], kind)

@@ -13,3 +13,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0006](0006-scheduled-watchlist-analyst-and-dismissed-proposals.md) | The Watchlist Analyst runs on a schedule; skips are stored as `dismissed` | Accepted |
 | [0007](0007-private-deployment-with-operator-login.md) | A private deployment with one operator login | Accepted |
 | [0008](0008-watchlist-update-proposals.md) | The Watchlist Analyst also proposes updates to watched objects | Accepted |
+| [0009](0009-observability-with-opentelemetry.md) | Observability with OpenTelemetry, viewed in a local Grafana | Accepted |

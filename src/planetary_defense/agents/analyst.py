@@ -186,10 +186,22 @@ def main(
         if args.if_enabled and not settings.analyst_enabled():
             return ExitCode.OK
         horizon = args.horizon_days or settings.analyst_horizon_days()  # settings first, then the database
-        chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
-        with open_analyst(settings, chat, missing) as analyst:
-            out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only,
-                                  horizon_days=horizon)
+        telemetry_config = settings.telemetry()
+        providers = None
+        if telemetry_config is not None:  # ADR 0009; a short job, so everything is flushed below
+            from planetary_defense.infrastructure import telemetry as otel
+
+            providers = otel.setup(telemetry_config, "astraea-analyst")
+        try:
+            chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
+            with open_analyst(settings, chat, missing) as analyst:
+                out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only,
+                                      horizon_days=horizon)
+        finally:
+            if providers is not None:
+                from planetary_defense.infrastructure import telemetry as otel
+
+                otel.shutdown(providers)
     except ConfigError as exc:
         logger.error("Configuration error: %s", exc)
         return ExitCode.CONFIG_ERROR

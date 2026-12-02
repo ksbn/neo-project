@@ -7,6 +7,7 @@ from typing import Any
 
 import psycopg
 
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.config import DbConfig
 from planetary_defense.domain.errors import StorageError
 
@@ -28,6 +29,15 @@ def connect(
         StorageError: If the server cannot be reached or rejects the login.
     """
     logger.debug("Connecting to %s", config)
+    # A span of its own (ADR 0009): opening a connection per request is a large share of a request's time,
+    # and the psycopg instrumentation only traces queries.
+    with telemetry.tracer.start_as_current_span(
+            "db.connect", attributes={"db.system.name": "postgresql", "server.address": config.host,
+                                      "server.port": config.port, "db.namespace": config.dbname}):
+        return _connect(config, connect_timeout=connect_timeout, application_name=application_name, **kwargs)
+
+
+def _connect(config: DbConfig, *, connect_timeout: int, application_name: str, **kwargs: Any) -> psycopg.Connection:
     try:
         return psycopg.connect(
             host=config.host,
