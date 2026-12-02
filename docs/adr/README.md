@@ -12,3 +12,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0005](0005-watchlist-analyst-investigation-agent.md) | The Watchlist Analyst becomes an investigation agent | Accepted |
 | [0006](0006-scheduled-watchlist-analyst-and-dismissed-proposals.md) | The Watchlist Analyst runs on a schedule; skips are stored as `dismissed` | Accepted |
 | [0007](0007-private-deployment-with-operator-login.md) | A private deployment with one operator login | Accepted |
+| [0008](0008-watchlist-update-proposals.md) | The Watchlist Analyst also proposes updates to watched objects | Accepted |
