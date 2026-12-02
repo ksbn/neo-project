@@ -102,6 +102,15 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 
 @dataclass(frozen=True)
+class TelemetryConfig:
+    """Where traces, metrics and logs go (ADR 0009); only built when TELEMETRY_ENABLED is true."""
+
+    otlp_endpoint: str = "http://localhost:4318"  # OTLP/HTTP base; /v1/traces, /v1/metrics, /v1/logs are appended
+    environment: str = "local"
+    metric_interval_s: float = 10.0
+
+
+@dataclass(frozen=True)
 class Settings:
     """A snapshot of the environment, validated per use.
 
@@ -180,6 +189,22 @@ class Settings:
     def forwarded_allow_ips(self) -> str:
         """Proxies whose X-Forwarded-For is trusted (FORWARDED_ALLOW_IPS; "*" behind Cloud Run)."""
         return (self.env.get("FORWARDED_ALLOW_IPS") or "127.0.0.1").strip()
+
+    def telemetry(self) -> TelemetryConfig | None:
+        """OpenTelemetry export (ADR 0009), or None when TELEMETRY_ENABLED isn't true (the default)."""
+        env = {k: (v or "").strip() for k, v in self.env.items()}
+        if not _flag(env, "TELEMETRY_ENABLED", False):
+            return None
+        endpoint = env.get("TELEMETRY_OTLP_ENDPOINT") or "http://localhost:4318"
+        if not endpoint.startswith(("http://", "https://")):
+            raise ConfigError(f"TELEMETRY_OTLP_ENDPOINT must start with http:// or https://, got {endpoint!r}")
+        try:
+            interval = float(env.get("TELEMETRY_METRIC_INTERVAL_S") or 10)
+        except ValueError:
+            raise ConfigError("TELEMETRY_METRIC_INTERVAL_S must be a number of seconds") from None
+        if interval <= 0:
+            raise ConfigError("TELEMETRY_METRIC_INTERVAL_S must be positive")
+        return TelemetryConfig(endpoint.rstrip("/"), env.get("TELEMETRY_ENVIRONMENT") or "local", interval)
 
     def analyst_enabled(self) -> bool:
         """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""

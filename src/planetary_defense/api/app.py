@@ -53,6 +53,7 @@ from planetary_defense.api.schemas import (
     WatchlistProposalOut,
     WatchlistProposalPageOut,
 )
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.enrich_orbit import DEFAULT_MAX_AGE
 from planetary_defense.application.ports import ChatClient, OrbitSource
@@ -345,6 +346,8 @@ def create_app(
         choice = ApprovalChoice(priority=payload.priority, alert_threshold_ld=payload.alert_threshold_ld,
                                 note=payload.note, tags=tuple(payload.tags))
         result = svc.approve(str(proposal_id), choice, idempotency_key)
+        telemetry.DECISIONS.add(1, {"decision": "approve", "result": "replayed" if result.replayed
+                                    else "added" if result.created else "updated_or_linked"})
         headers = {"Idempotent-Replayed": "true" if result.replayed else "false"}
         if result.created:
             headers["Location"] = f"{PREFIX}/objects/{result.entry.neo_reference_id}"
@@ -356,7 +359,9 @@ def create_app(
         svc: Annotated[WatchlistAnalyst, Depends(analyst)],
         proposal_id: Annotated[uuidlib.UUID, PathParam()],
     ) -> JSONResponse:
-        return JSONResponse(WatchlistProposalOut.of(svc.reject(str(proposal_id))).model_dump(mode="json"))
+        rejected = svc.reject(str(proposal_id))
+        telemetry.DECISIONS.add(1, {"decision": "reject", "result": rejected.kind})
+        return JSONResponse(WatchlistProposalOut.of(rejected).model_dump(mode="json"))
 
     # ------------------------------------------------------------ the operator login (ADR 0007)
 
@@ -366,15 +371,21 @@ def create_app(
             payload = LoginRequestIn.model_validate_json(body or b"")
         except ValidationError as exc:
             raise classify(exc.errors(), body=True) from exc
-        logins.check(client_of(request))
+        try:
+            logins.check(client_of(request))
+        except ApiError:
+            telemetry.LOGINS.add(1, {"outcome": "limited"})
+            raise
         response = Response(status_code=204)
         if auth is None:
             return response  # nothing to sign in to
         if not sessions.check_credentials(auth, payload.username, payload.password):
+            telemetry.LOGINS.add(1, {"outcome": "invalid"})
             raise ApiError(401, "INVALID_CREDENTIALS", "Wrong username or password.")
         token, session = sessions.issue(auth, clock())
         response.set_cookie(sessions.COOKIE, token, max_age=int(auth.session_hours * 3600), path="/",
                             httponly=True, secure=auth.cookie_secure, samesite="strict")
+        telemetry.LOGINS.add(1, {"outcome": "success"})
         logger.info("Operator %s signed in [%s]", session.username, request.state.request_id)
         return response
 
@@ -488,10 +499,22 @@ def main() -> None:  # pragma: no cover - starts a server
             llm = HttpLlmClient(llm_config)
             logging.getLogger(__name__).info("Watchlist Analyst agent runs on %s (%s)", llm.provider, llm.model)
 
-    uvicorn.run(create_app(open_connection, open_orbit_source=open_orbit_source,
-                           orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
-                           llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds(),
-                           auth=auth),
+    app = create_app(open_connection, open_orbit_source=open_orbit_source,
+                     orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
+                     llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds(), auth=auth)
+    try:
+        telemetry_config = settings.telemetry()
+    except ConfigError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
+    if telemetry_config is not None:  # ADR 0009: traces, metrics and logs to TELEMETRY_OTLP_ENDPOINT
+        import atexit
+
+        from planetary_defense.infrastructure import telemetry as otel
+
+        providers = otel.setup(telemetry_config, "astraea-api")
+        otel.instrument_app(app, providers)
+        atexit.register(otel.shutdown, providers)
+    uvicorn.run(app,
                 host=args.host, port=args.port, proxy_headers=True,
                 forwarded_allow_ips=settings.forwarded_allow_ips())
 

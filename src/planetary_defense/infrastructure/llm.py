@@ -21,6 +21,7 @@ from typing import Any, Final
 
 import requests
 
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.ports import ChatTurn, ToolCall
 from planetary_defense.config import LlmConfig
 from planetary_defense.domain.errors import LlmUnavailable
@@ -39,6 +40,25 @@ ENDPOINTS: Final[dict[Provider, str]] = {
     "ollama": "/v1/chat/completions",  # appended to OLLAMA_BASE_URL
 }
 _ERROR_CODE: Final = re.compile(r"^[a-z_]{1,40}$")
+
+
+def outcome_of(reason: str) -> str:
+    """A small closed set for metrics, from an LlmUnavailable reason (never its free text)."""
+    for needle, outcome in (("rate-limited", "rate_limited"), ("timed out", "timeout"),
+                            ("valid tool call", "bad_tool_call"), ("unexpected shape", "bad_answer"),
+                            ("could not be reached", "unreachable"), ("rejected the request", "rejected")):
+        if needle in reason:
+            return outcome
+    return "error"
+
+
+def _record_tokens(provider: str, data: Any) -> None:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return
+    for field, kind in (("prompt_tokens", "prompt"), ("completion_tokens", "completion")):
+        if isinstance(usage.get(field), int):
+            telemetry.LLM_TOKENS.add(usage[field], {"provider": provider, "type": kind})
 
 
 def endpoint(config: LlmConfig) -> str:
@@ -89,11 +109,21 @@ class HttpLlmClient:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        data = self._post(body)
+        started, outcome = time.perf_counter(), "ok"
         try:
-            return parse_turn(data)
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise LlmUnavailable(f"{self.provider} answered in an unexpected shape") from exc
+            data = self._post(body)
+            _record_tokens(self.provider, data)
+            try:
+                return parse_turn(data)
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise LlmUnavailable(f"{self.provider} answered in an unexpected shape") from exc
+        except LlmUnavailable as exc:
+            outcome = outcome_of(str(exc))
+            raise
+        finally:
+            labels = {"provider": self.provider, "outcome": outcome}
+            telemetry.LLM_REQUESTS.add(1, labels)
+            telemetry.LLM_DURATION.record(time.perf_counter() - started, labels)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

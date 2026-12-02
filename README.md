@@ -235,6 +235,34 @@ including what to create in each console: **[docs/deploy.md](docs/deploy.md)**. 
 `scripts/deploy_cloud_run.sh` (settings in the git-ignored `deploy/cloudrun.env.yaml`),
 `scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --hash-password` for the login.
 
+### 9. Observability: OpenTelemetry and a local Grafana
+
+The app sends **traces, metrics and logs** over OpenTelemetry ([ADR 0009](docs/adr/0009-observability-with-opentelemetry.md)).
+Locally they go to Grafana's open-source all-in-one image (OpenTelemetry Collector, Prometheus, Loki, Tempo,
+Grafana); no account needed.
+
+```bash
+pip install -e ".[telemetry]"                          # the SDK and instrumentations (already in [dev])
+docker compose --profile observability up -d lgtm      # Grafana on http://localhost:3000 (admin / admin)
+TELEMETRY_ENABLED=true neo-api                         # or put TELEMETRY_ENABLED=true in .env
+```
+
+Grafana opens on the provisioned **ASTRAEA** dashboard (`observability/grafana/astraea.json`):
+
+* **API:** requests per second and by route, p95 latency per route, responses by status, 5xx errors, calls to
+  NASA and the LLM provider.
+* **Watchlist Analyst:** runs by who decided (agent or rules) and how often the rules stepped in, proposals by
+  kind and status, operator decisions.
+* **LLM provider:** requests by outcome (ok, rate-limited, timeout, ...), p95 latency, tokens, agent turns per run.
+* **Logs and traces:** every log line (with a link to its trace) and the recent traces: each request with its
+  `db.connect`, SQL queries, NASA/Groq calls, and for an analysis the agent's turns and tool calls.
+
+Our own metrics are `astraea.*` (in Prometheus: `astraea_*`). The NASA key (sent as `api_key` in URLs) is redacted
+from every span, and headers, cookies and passwords are never recorded. `neo-analyst` reports as its own service
+(`astraea-analyst`). Telemetry is off on the Cloud Run deployment; point `TELEMETRY_OTLP_ENDPOINT` at an OTLP
+backend to change that. Stop the stack with `docker compose --profile observability down` (data is kept in the
+`neo_lgtm_data` volume).
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.

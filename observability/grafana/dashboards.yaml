@@ -1,0 +1,11 @@
+# Grafana provisioning for the ASTRAEA dashboard (ADR 0009), mounted by the `lgtm` service in docker-compose.yml.
+apiVersion: 1
+
+providers:
+  - name: "ASTRAEA"
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/astraea
+      foldersFromFilesStructure: false

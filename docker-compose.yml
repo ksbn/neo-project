@@ -46,5 +46,26 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Local observability (ADR 0009): Grafana with an OpenTelemetry Collector, Prometheus, Loki and Tempo in one
+  # open-source container. Only with the profile, so `docker compose up` and scripts/migrate.sh never start it:
+  #   docker compose --profile observability up -d lgtm      # Grafana: http://localhost:3000 (admin / admin)
+  # The app sends to it when TELEMETRY_ENABLED=true (OTLP/HTTP on localhost:4318).
+  lgtm:
+    image: grafana/otel-lgtm:0.41.1
+    container_name: neo_lgtm
+    profiles: ["observability"]
+    restart: unless-stopped
+    ports:
+      - "3000:3000"   # Grafana
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP (the app uses this one)
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/astraea/astraea.json
+    volumes:
+      - ./observability/grafana/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/astraea.yaml:ro
+      - ./observability/grafana/astraea.json:/otel-lgtm/grafana/conf/provisioning/dashboards/astraea/astraea.json:ro
+      - neo_lgtm_data:/data   # keeps metrics, logs and traces across restarts
+
 volumes:
   neo_pgdata:
+  neo_lgtm_data:
