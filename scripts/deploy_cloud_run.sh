@@ -20,6 +20,10 @@ if grep -qE '^(DB_PASSWORD|AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET): *""' "$ENV_F
     echo "$ENV_FILE still has empty DB_PASSWORD / AUTH_PASSWORD_HASH / AUTH_SESSION_SECRET." >&2
     exit 2
 fi
+if grep -qE '^DB_HOST: *"ep-example-' "$ENV_FILE"; then
+    echo "$ENV_FILE still has the template's example DB_HOST: use your Neon PGHOST (Connect -> Parameters only)." >&2
+    exit 2
+fi
 
 # One instance at most: the cost stays at zero when idle, and the per-client rate limits live in memory.
 gcloud run deploy "$SERVICE" \

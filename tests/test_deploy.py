@@ -42,6 +42,7 @@ def test_the_deploy_script_keeps_cost_and_exposure_bounded():
     for flag in ("--min-instances 0", "--max-instances 1", "--env-vars-file", "--allow-unauthenticated"):
         assert flag in script, flag
     assert "AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET" in script  # refuses to deploy with empty login values
+    assert "^DB_HOST: *\"ep-example-" in script  # nor with the template's example database host
 
 
 def test_the_scheduled_run_is_off_until_deployed_and_never_prints_the_database_url():
