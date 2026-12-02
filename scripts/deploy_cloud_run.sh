@@ -34,4 +34,12 @@ gcloud run deploy "$SERVICE" \
     --timeout 120 \
     --quiet
 
+# Each deploy stores a ~330 MB image in Artifact Registry ("cloud-run-source-deploy"), and its free storage is
+# small: keep only the last two images (deploy/artifact-cleanup-policy.json; Keep rules win over Delete, and
+# Google applies the policy about once a day). Best effort: a failure here never fails the deploy.
+if ! gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+        --location "$REGION" --policy deploy/artifact-cleanup-policy.json --no-dry-run --quiet >/dev/null 2>&1; then
+    echo "Note: could not set the image cleanup policy; old images may slowly use storage (see docs/deploy.md)." >&2
+fi
+
 gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)'

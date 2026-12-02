@@ -66,3 +66,21 @@ def test_the_neon_copy_accepts_what_people_paste_and_rejects_the_rest():
     script = read("scripts/copy_db_to_neon.sh")
     assert 'url="${url#psql }"' in script and "postgres://*|postgresql://*) ;;" in script
     assert "That isn't a connection string" in script and 'export NEON_URL="$url"' in script
+
+
+def test_old_images_are_cleaned_up_without_risking_the_deploy():
+    import json
+
+    policy = json.loads(read("deploy/artifact-cleanup-policy.json"))
+    keep = next(rule for rule in policy if rule["action"]["type"] == "Keep")
+    assert keep["mostRecentVersions"]["keepCount"] == 2
+    script = read("scripts/deploy_cloud_run.sh")
+    assert "set-cleanup-policies cloud-run-source-deploy" in script and "--no-dry-run" in script
+    assert "if ! gcloud artifacts repositories set-cleanup-policies" in script  # a failure only warns
+
+
+def test_the_cloud_build_upload_never_includes_secrets_or_local_folders():
+    ignored = read(".gcloudignore").splitlines()
+    for path in (".env", ".env.*", "deploy/cloudrun.env.yaml", "venv/", ".git", ".claude/", ".taste-skill/"):
+        assert path in ignored, path
+    assert "#!include:.gitignore" in ignored

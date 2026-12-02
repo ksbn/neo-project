@@ -47,7 +47,14 @@ The password itself is never stored. To change it later, run this again and rede
    <https://console.cloud.google.com>. Cloud Run needs a **billing account** (a card); a single-operator
    dashboard that scales to zero stays inside the free tier. Optional but sensible: Billing → **Budgets &
    alerts** → a $1 budget with an email alert.
-2. Install the Google Cloud CLI (`brew install --cask google-cloud-sdk`), then:
+
+   New accounts start on the **Free Trial** (90 days or $300 of credit, no automatic charges). Before it ends,
+   **upgrade to a paid (pay-as-you-go) account**, or the service is stopped and later deleted (your data is in
+   Neon and stays). After upgrading, usage inside the Always Free tier is still not charged.
+2. Install the Google Cloud CLI: `brew install --cask google-cloud-sdk`, or, on an older macOS where Homebrew
+   compiles dependencies for a long time, Google's installer
+   (`google-cloud-cli-darwin-x86_64.tar.gz` or `-arm.tar.gz` from
+   <https://cloud.google.com/sdk/docs/install>, then `./google-cloud-sdk/install.sh`). Then:
 
    ```bash
    gcloud auth login
@@ -71,6 +78,10 @@ The password itself is never stored. To change it later, run this again and rede
 
    It prints the URL (`https://astraea-....run.app`). Open it: you get the login page. Run the same command
    after every change you want live.
+
+It also sets a cleanup policy on the image repository (`deploy/artifact-cleanup-policy.json`): only the last two
+images are kept, so storage stays inside the free allowance. If the script prints that it could not set it, set
+it once by hand in the console: Artifact Registry → `cloud-run-source-deploy` → Edit → Cleanup policies.
 
 What the script sets: at most **one instance** and none when idle (cost stays at zero; the first request
 after a quiet spell takes a few seconds), 512 MiB, and `--allow-unauthenticated`. That last one only means
