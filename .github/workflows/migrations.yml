@@ -36,7 +36,7 @@ jobs:
       DBMATE_IMAGE: ghcr.io/amacneil/dbmate:2.37.0
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -67,14 +67,14 @@ jobs:
           dbmate status
           dbmate up --strict
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
 
       - name: Lint the API contract (openapi.yaml, rules in redocly.yaml)
         run: npx --yes @redocly/cli@2.82.0 lint openapi.yaml
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
           cache: pip
