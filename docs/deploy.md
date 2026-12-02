@@ -125,4 +125,5 @@ The Streamlit dashboard is gone from the code. Remove what the temporary deploym
 | `Could not connect to PostgreSQL` | A wrong Neon value, or `DB_SSLMODE` isn't `require`. |
 | Sign-in works but you're sent back to the login page | The browser blocked the cookie: the app must be opened over `https://` (Cloud Run always is). |
 | The workflow is skipped | The `DEPLOYED` variable isn't `true`. |
+| `pq: SCRAM-SHA-256 error: ... iteration count: "i=1"` | dbmate was used against Neon; its Go driver can't sign in there. The workflow uses `python -m planetary_defense.infrastructure.migrate` instead (same files and `schema_migrations` table). |
 | Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |

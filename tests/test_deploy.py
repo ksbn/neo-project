@@ -51,7 +51,9 @@ def test_the_scheduled_run_is_off_until_deployed_and_never_prints_the_database_u
     assert workflow["permissions"] == {"contents": "read"}
     assert job["env"]["DB_SSLMODE"] == "require" and job["env"]["DB_PASSWORD"] == "${{ secrets.DB_PASSWORD }}"
     steps = "\n".join(str(s.get("run", "")) for s in job["steps"])
-    assert 'echo "::add-mask::$DATABASE_URL"' in steps
+    # dbmate can't sign in to Neon; the libpq migrator does, and no database URL is ever built from the secrets
+    assert "python -m planetary_defense.infrastructure.migrate --dir db/migrations" in steps
+    assert "dbmate" not in steps and "DATABASE_URL" not in steps
     assert "neo-pipeline --start" in steps and "neo-analyst --print --no-notify" in steps
 
 
