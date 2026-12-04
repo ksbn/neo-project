@@ -13,7 +13,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml README.md openapi.yaml ./
 COPY src ./src
-RUN pip install . && useradd --create-home --uid 10001 astraea
+# The telemetry extra is included but inactive unless TELEMETRY_ENABLED=true (ADR 0009, e.g. to Grafana Cloud).
+RUN pip install ".[telemetry]" && useradd --create-home --uid 10001 astraea
 USER astraea
 
 EXPOSE 8080

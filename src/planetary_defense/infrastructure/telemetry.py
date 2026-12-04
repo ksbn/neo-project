@@ -68,7 +68,8 @@ def build(config: TelemetryConfig, service_name: str, *, span_exporter: Any = No
     if span_exporter is None:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-        span_processor: Any = BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{config.otlp_endpoint}/v1/traces"))
+        span_processor: Any = BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{config.otlp_endpoint}/v1/traces",
+                                                                    headers=config.headers or None))
     else:
         span_processor = SimpleSpanProcessor(span_exporter)
     tracer = TracerProvider(resource=resource)
@@ -78,14 +79,14 @@ def build(config: TelemetryConfig, service_name: str, *, span_exporter: Any = No
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 
         metric_reader = PeriodicExportingMetricReader(
-            OTLPMetricExporter(endpoint=f"{config.otlp_endpoint}/v1/metrics"),
+            OTLPMetricExporter(endpoint=f"{config.otlp_endpoint}/v1/metrics", headers=config.headers or None),
             export_interval_millis=int(config.metric_interval_s * 1000))
     meter = MeterProvider(resource=resource, metric_readers=[metric_reader])
 
     if log_exporter is None:
         from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 
-        log_exporter = OTLPLogExporter(endpoint=f"{config.otlp_endpoint}/v1/logs")
+        log_exporter = OTLPLogExporter(endpoint=f"{config.otlp_endpoint}/v1/logs", headers=config.headers or None)
     log_provider = LoggerProvider(resource=resource)
     log_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
     return Providers(tracer, meter, log_provider, config.otlp_endpoint)

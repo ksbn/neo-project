@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import logging
+import threading
 from collections.abc import Iterator
 from contextlib import nullcontext
 from typing import Any
@@ -15,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from planetary_defense.api.app import create_app
 from planetary_defense.api.errors import RateLimiter
-from planetary_defense.config import LlmConfig, Settings, TelemetryConfig
+from planetary_defense.config import LlmConfig, Settings, TelemetryConfig, parse_otlp_headers
 from planetary_defense.domain.errors import ConfigError, LlmUnavailable
 from planetary_defense.infrastructure import telemetry as otel
 from planetary_defense.infrastructure.llm import HttpLlmClient
@@ -203,3 +205,63 @@ def test_telemetry_internals_never_feed_back_into_the_log_export(otel_c):
     bodies = [r.log_record.body for r in otel_c.logs.get_finished_logs()]
     assert "application line" in bodies
     assert "exporter internals" not in bodies and "connection internals" not in bodies
+
+
+# --------------------------------------------------------------------------- Grafana Cloud (authenticated OTLP)
+
+
+def test_otlp_headers_are_parsed_url_decoded_and_kept_out_of_repr():
+    assert parse_otlp_headers("") == {}
+    assert parse_otlp_headers("Authorization=Basic%20abc%3D%3D, X-Scope-OrgID=astraea") == {
+        "Authorization": "Basic abc==", "X-Scope-OrgID": "astraea"}
+    assert parse_otlp_headers("Authorization=Basic abc==") == {"Authorization": "Basic abc=="}  # '=' in the value
+    config = Settings({"TELEMETRY_ENABLED": "true", "TELEMETRY_OTLP_ENDPOINT": "https://otlp.example.net/otlp",
+                       "TELEMETRY_OTLP_HEADERS": "Authorization=Basic czNjcjN0"}).telemetry()
+    assert config is not None and config.headers == {"Authorization": "Basic czNjcjN0"}
+    assert "czNjcjN0" not in repr(config)
+
+
+@pytest.mark.parametrize("raw", ["Basic abc", "=value", "Authorization"])
+def test_malformed_otlp_headers_are_config_errors(raw):
+    with pytest.raises(ConfigError, match="TELEMETRY_OTLP_HEADERS"):
+        parse_otlp_headers(raw)
+
+
+def test_credentials_are_never_sent_over_plain_http_except_to_this_machine():
+    base = {"TELEMETRY_ENABLED": "true", "TELEMETRY_OTLP_HEADERS": "Authorization=Basic czNjcjN0"}
+    with pytest.raises(ConfigError, match="https://"):
+        Settings({**base, "TELEMETRY_OTLP_ENDPOINT": "http://otlp.example.net/otlp"}).telemetry()
+    for local in ("http://localhost:4318", "http://127.0.0.1:4318"):
+        assert Settings({**base, "TELEMETRY_OTLP_ENDPOINT": local}).telemetry() is not None
+
+
+class _Collector(http.server.BaseHTTPRequestHandler):
+    received: list[tuple[str, str | None]] = []
+
+    def do_POST(self) -> None:  # noqa: N802 - http.server's naming
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        _Collector.received.append((self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base class's name
+        pass
+
+
+def test_all_three_signals_reach_the_collector_with_the_authorization_header():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Collector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _Collector.received = []
+    try:
+        config = TelemetryConfig(f"http://127.0.0.1:{server.server_port}/otlp", "test", 60.0,
+                                 {"Authorization": "Basic czNjcjN0"})
+        providers = otel.build(config, "astraea-test")  # the real OTLP/HTTP exporters, not installed globally
+        with providers.tracer.get_tracer("t").start_as_current_span("hello"):
+            providers.meter.get_meter("t").create_counter("astraea.test").add(1)
+        providers.logger.get_logger("t").emit(body="hello", severity_text="INFO")
+        otel.shutdown(providers)  # flushes all three
+    finally:
+        server.shutdown()
+    assert sorted(_Collector.received) == [(f"/otlp/v1/{signal}", "Basic czNjcjN0")
+                                           for signal in ("logs", "metrics", "traces")]

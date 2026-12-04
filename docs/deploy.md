@@ -111,6 +111,42 @@ The Streamlit dashboard is gone from the code. Remove what the temporary deploym
 2. The hosted database it used (if it isn't the Neon project above): delete that project in its console.
 3. The `deploy/streamlit-cloud` branch: `git push origin --delete deploy/streamlit-cloud`.
 
+## 6. Optional: telemetry to Grafana Cloud
+
+Locally, traces, metrics and logs go to the Grafana in Docker (README, "Observability"). The deployed app and the
+schedule can send theirs to your own Grafana Cloud stack instead (free tier: 10k metric series, 50 GB of logs and
+50 GB of traces, kept 14 days). Nothing is sent until you switch it on.
+
+1. Grafana Cloud → your stack → **Connections → OpenTelemetry (OTLP) → Configure**. Note the **OTLP endpoint**
+   (`https://otlp-gateway-prod-<region>.grafana.net/otlp`) and the **Instance ID**, and generate a token with
+   the scopes `metrics:write`, `logs:write` and `traces:write`.
+2. Build the header value on your Mac (it never needs to appear anywhere else):
+
+   ```bash
+   echo -n "INSTANCE_ID:TOKEN" | base64 | tr -d '\n'
+   ```
+
+   The setting is then `Authorization=Basic <that output>`. Treat it like a password.
+3. **Cloud Run:** in `deploy/cloudrun.env.yaml` set
+
+   ```yaml
+   TELEMETRY_ENABLED: "true"
+   TELEMETRY_OTLP_ENDPOINT: "https://otlp-gateway-prod-<region>.grafana.net/otlp"
+   TELEMETRY_OTLP_HEADERS: "Authorization=Basic <base64>"
+   TELEMETRY_ENVIRONMENT: "cloud-run"
+   ```
+
+   and run `scripts/deploy_cloud_run.sh`.
+4. **The schedule:** GitHub → Settings → Secrets and variables → Actions: the **secret**
+   `TELEMETRY_OTLP_HEADERS` (the same value), and the **variables** `TELEMETRY_ENABLED` = `true` and
+   `TELEMETRY_OTLP_ENDPOINT` (the endpoint). Its runs report as `astraea-analyst` / `github-actions`.
+5. **The dashboard:** Grafana Cloud → **Dashboards → New → Import** → upload `observability/grafana/astraea.json`.
+   It picks the stack's `grafanacloud-…-prom`, `-logs` and `-traces` data sources by name; the selectors at the
+   top switch them if needed.
+
+The headers are only accepted with an `https://` endpoint (or `localhost`), so the token can't leave unencrypted.
+To switch telemetry off again, set `TELEMETRY_ENABLED` back to `"false"` and redeploy (and the variable to `false`).
+
 ## Updating the deployment
 
 After merging changes into `main`:
@@ -138,3 +174,5 @@ After merging changes into `main`:
 | The workflow is skipped | The `DEPLOYED` variable isn't `true`. |
 | `pq: SCRAM-SHA-256 error: ... iteration count: "i=1"` | dbmate was used against Neon; its Go driver can't sign in there. The workflow uses `python -m planetary_defense.infrastructure.migrate` instead (same files and `schema_migrations` table). |
 | Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |
+| Grafana Cloud stays empty; the app logs `Failed to export ... 401` | The header is wrong: build it from the Instance ID (not the stack name) and a token with the three `:write` scopes. |
+| `TELEMETRY_OTLP_HEADERS would be sent over plain http` | The endpoint starts with `http://`: use Grafana Cloud's `https://` endpoint. |

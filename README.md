@@ -259,8 +259,8 @@ Grafana opens on the provisioned **ASTRAEA** dashboard (`observability/grafana/a
 
 Our own metrics are `astraea.*` (in Prometheus: `astraea_*`). The NASA key (sent as `api_key` in URLs) is redacted
 from every span, and headers, cookies and passwords are never recorded. `neo-analyst` reports as its own service
-(`astraea-analyst`). Telemetry is off on the Cloud Run deployment; point `TELEMETRY_OTLP_ENDPOINT` at an OTLP
-backend to change that. Stop the stack with `docker compose --profile observability down` (data is kept in the
+(`astraea-analyst`). Telemetry is off on the Cloud Run deployment until you send it to your own Grafana Cloud
+stack ([docs/deploy.md](docs/deploy.md), step 6); the same dashboard imports there unchanged. Stop the stack with `docker compose --profile observability down` (data is kept in the
 `neo_lgtm_data` volume).
 
 ### Two tiers of data

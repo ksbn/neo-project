@@ -87,3 +87,21 @@ def test_the_cloud_build_upload_never_includes_secrets_or_local_folders():
     for path in (".env", ".env.*", "deploy/cloudrun.env.yaml", "venv/", ".git", ".claude/", ".taste-skill/"):
         assert path in ignored, path
     assert "#!include:.gitignore" in ignored
+
+
+def test_telemetry_can_go_to_grafana_cloud_but_is_off_by_default_and_its_token_stays_secret():
+    assert re.search(r'pip install "\.\[telemetry\]"', read("Dockerfile"))
+    template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
+    assert (template["TELEMETRY_ENABLED"], template["TELEMETRY_OTLP_HEADERS"]) == ("false", "")
+    job = yaml.safe_load(read(".github/workflows/scheduled-run.yml"))["jobs"]["run"]
+    assert job["env"]["TELEMETRY_ENABLED"] == "${{ vars.TELEMETRY_ENABLED || 'false' }}"
+    assert job["env"]["TELEMETRY_OTLP_HEADERS"] == "${{ secrets.TELEMETRY_OTLP_HEADERS }}"  # never a variable
+    assert any('pip install ".[telemetry]"' in str(s.get("run", "")) for s in job["steps"])
+
+
+def test_the_grafana_dashboard_picks_its_data_sources_by_name_so_it_imports_anywhere():
+    dashboard = read("observability/grafana/astraea.json")
+    assert not re.search(r'"uid": "(prometheus|loki|tempo)"', dashboard)  # the local stack's fixed ids
+    variables = {v["name"]: v for v in yaml.safe_load(dashboard)["templating"]["list"]}
+    assert {name: v["type"] for name, v in variables.items()} == {
+        "prometheus": "datasource", "loki": "datasource", "tempo": "datasource"}
