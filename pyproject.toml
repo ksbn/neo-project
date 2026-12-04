@@ -17,18 +17,19 @@ dependencies = [
     "uvicorn>=0.54,<1",
     "anthropic>=2.14,<3",  # the briefing agent (agents/)
     # Vendor-neutral telemetry API (ADR 0009): a no-op until `telemetry` is installed and TELEMETRY_ENABLED is true
-    "opentelemetry-api>=1.45,<2",
+    "opentelemetry-api>=1.45,<1.46",  # 1.46 changed get_logger; FastAPI 0.165 calls the old one
 ]
 
 [project.optional-dependencies]
-# OpenTelemetry SDK, OTLP export and auto-instrumentation (ADR 0009): `pip install -e ".[telemetry]"`
+# OpenTelemetry SDK, OTLP export and auto-instrumentation (ADR 0009): `pip install -e ".[telemetry]"`.
+# Capped at the tested release line: the OTel packages move together and break their APIs between minors.
 telemetry = [
-    "opentelemetry-sdk>=1.45,<2",
-    "opentelemetry-exporter-otlp-proto-http>=1.45,<2",
-    "opentelemetry-instrumentation-fastapi>=0.66b0,<1",
-    "opentelemetry-instrumentation-psycopg>=0.66b0,<1",
-    "opentelemetry-instrumentation-requests>=0.66b0,<1",
-    "opentelemetry-instrumentation-logging>=0.66b0,<1",
+    "opentelemetry-sdk>=1.45,<1.46",
+    "opentelemetry-exporter-otlp-proto-http>=1.45,<1.46",
+    "opentelemetry-instrumentation-fastapi>=0.66b0,<0.67",
+    "opentelemetry-instrumentation-psycopg>=0.66b0,<0.67",
+    "opentelemetry-instrumentation-requests>=0.66b0,<0.67",
+    "opentelemetry-instrumentation-logging>=0.66b0,<0.67",
 ]
 dev = [
     "planetary-defense[telemetry]",

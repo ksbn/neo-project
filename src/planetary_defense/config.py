@@ -108,6 +108,26 @@ class TelemetryConfig:
     otlp_endpoint: str = "http://localhost:4318"  # OTLP/HTTP base; /v1/traces, /v1/metrics, /v1/logs are appended
     environment: str = "local"
     metric_interval_s: float = 10.0
+    # e.g. {"Authorization": "Basic ..."} for Grafana Cloud; a credential, so never in logs or reprs
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def parse_otlp_headers(raw: str) -> dict[str, str]:
+    """``key=value,key2=value2`` as in OTEL_EXPORTER_OTLP_HEADERS; values may be URL-encoded (``Basic%20...``).
+
+    Raises:
+        ConfigError: An entry without ``=`` or with an empty name.
+    """
+    from urllib.parse import unquote
+
+    headers: dict[str, str] = {}
+    for entry in filter(None, (part.strip() for part in raw.split(","))):
+        name, sep, value = entry.partition("=")
+        if not sep or not name.strip():
+            raise ConfigError("TELEMETRY_OTLP_HEADERS must look like 'Authorization=Basic <base64>' "
+                              "(name=value, comma-separated)")
+        headers[unquote(name.strip())] = unquote(value.strip())
+    return headers
 
 
 @dataclass(frozen=True)
@@ -204,7 +224,10 @@ class Settings:
             raise ConfigError("TELEMETRY_METRIC_INTERVAL_S must be a number of seconds") from None
         if interval <= 0:
             raise ConfigError("TELEMETRY_METRIC_INTERVAL_S must be positive")
-        return TelemetryConfig(endpoint.rstrip("/"), env.get("TELEMETRY_ENVIRONMENT") or "local", interval)
+        headers = parse_otlp_headers(env.get("TELEMETRY_OTLP_HEADERS", ""))
+        if headers and endpoint.startswith("http://") and not endpoint.startswith(("http://localhost", "http://127.0.0.1")):
+            raise ConfigError("TELEMETRY_OTLP_HEADERS would be sent over plain http: use an https:// endpoint")
+        return TelemetryConfig(endpoint.rstrip("/"), env.get("TELEMETRY_ENVIRONMENT") or "local", interval, headers)
 
     def analyst_enabled(self) -> bool:
         """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""
