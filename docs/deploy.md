@@ -186,6 +186,7 @@ After merging changes into `main`:
 
 ## Checks after deploying
 
+* `https://...run.app/livez` and `https://...run.app/readyz` → `{"status":"ok"}` (the second one reaches Neon).
 * `https://...run.app/` → the login page; `https://...run.app/api/v1/summary` → `401` before signing in.
 * After signing in: the dashboard with your data, the video, and **Sign out** in the top bar.
 * Cloud Run → the service → **Logs**: `Operator operator signed in` on each sign-in; nothing else noisy.
