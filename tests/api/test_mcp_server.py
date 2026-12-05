@@ -341,3 +341,29 @@ def test_neo_mcp_speaks_mcp_on_stdout_and_logs_only_to_stderr(tmp_path):
         async with Client(params) as client:
             return [t.name for t in (await client.list_tools()).tools]
     assert anyio.run(go) == READS
+
+
+# --------------------------------------------------------------------------- the backend, divided by need
+
+
+def test_each_tool_opens_only_what_it_needs(seeded, monkeypatch):
+    """One connection per call, and the narrowest entry point: a search never builds the analyst."""
+    opened: list[str] = []
+    for name in ("catalog", "upcoming", "proposals", "analyst", "overview"):
+        original = getattr(Backend, name)
+
+        def recorded(self, _name=name, _original=original):
+            opened.append(_name)
+            return _original(self)
+        monkeypatch.setattr(Backend, name, recorded)
+
+    server = server_for(seeded)
+    calls = [("get_situation_report", {}, "overview"), ("search_objects", {}, "catalog"),
+             ("get_object", {"object": "Zoozve"}, "catalog"), ("get_watchlist", {}, "catalog"),
+             ("list_upcoming_passes", {}, "upcoming"), ("list_watchlist_proposals", {}, "proposals"),
+             ("run_watchlist_analyst", {"use_llm": False}, "analyst"),
+             ("watch_object", {"object": ZOOZVE, "priority": "low"}, "catalog")]
+    for tool, args, expected in calls:
+        opened.clear()
+        ok(server, tool, args)
+        assert opened == [expected], tool
