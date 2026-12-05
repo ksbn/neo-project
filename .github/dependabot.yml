@@ -1,0 +1,27 @@
+# Weekly update PRs for everything this repository pins: Python packages (uv.lock), GitHub Actions (by SHA) and
+# the Docker base images (by digest). CI runs on each, so a red update PR is a real incompatibility.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      opentelemetry:  # the OTel packages move together and break their APIs between minors (pyproject.toml)
+        patterns: ["opentelemetry-*"]
+      dev-tools:
+        patterns: ["pytest*", "ruff", "pyright", "responses", "jsonschema", "pyyaml", "httpx2"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

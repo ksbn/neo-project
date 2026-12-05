@@ -23,3 +23,8 @@ deploy/cloudrun.env.yaml
 .claude/settings.local.json
 .agents/
 skills-lock.json
+
+# pytest --cov
+.coverage
+.coverage.*
+htmlcov/

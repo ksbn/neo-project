@@ -1,0 +1,193 @@
+name: CI
+
+# Every push to main and every PR. Five jobs in parallel, so a lint error shows in a minute, not after the tests:
+#   checks      the lock matches pyproject.toml; ruff; pyright; the OpenAPI contract
+#   audit       known vulnerabilities in the locked dependencies (pip-audit)
+#   migrations  db/migrations apply in strict order, roll back completely, and apply again
+#   tests       pytest on PostgreSQL, with a coverage floor; a missing database fails instead of skipping
+#   image       the Dockerfile builds, starts and answers like a deploy should, and passes an image scan (Trivy)
+# Third-party actions and images are pinned by commit SHA or digest (Dependabot proposes updates), since a moved
+# tag would otherwise run new code with this repository's token.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:  # a new push to a PR cancels its older run; runs on main always finish
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.14"
+  UV_VERSION: "0.13.13"
+  # Same image as docker-compose.yml, so CI and local runs behave alike.
+  DBMATE_IMAGE: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: uv.lock
+      - name: Install (exactly the locked versions)
+        run: |
+          pip install "uv==$UV_VERSION"
+          scripts/install_locked.sh dev
+      - name: uv.lock matches pyproject.toml (after changing dependencies, run `uv lock` and commit uv.lock)
+        run: uv lock --check
+      - name: Lint
+        run: ruff check .
+      - name: Type-check (enforces the Protocols in application/ports.py)
+        run: pyright
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lint the API contract (openapi.yaml, rules in redocly.yaml)
+        run: npx --yes @redocly/cli@2.82.0 lint openapi.yaml
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Known vulnerabilities in the locked dependencies
+        run: |
+          pip install "uv==$UV_VERSION" "pip-audit==2.10.1"
+          uv export --frozen --quiet --no-emit-project --extra dev --format requirements-txt -o "$RUNNER_TEMP/req.txt"
+          pip-audit --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/req.txt"
+
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15  # keep at Neon's major version
+        env:
+          POSTGRES_DB: neo_db
+          POSTGRES_USER: neo_user
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U neo_user -d neo_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://neo_user:ci_password@127.0.0.1:5432/neo_db?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Apply base branch migrations
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "origin/${{ github.base_ref }}" db/migrations | tar -x -C "$RUNNER_TEMP/base"
+          docker run --rm --network host -e DATABASE_URL \
+            -v "$RUNNER_TEMP/base/db/migrations:/db/migrations" \
+            "$DBMATE_IMAGE" --no-dump-schema -d /db/migrations up
+
+      - name: Apply migrations (strict order)
+        run: |
+          docker run --rm --network host -e DATABASE_URL \
+            -v "$GITHUB_WORKSPACE/db/migrations:/db/migrations" \
+            "$DBMATE_IMAGE" --no-dump-schema -d /db/migrations up --strict
+
+      - name: Roll back every migration, then reapply
+        run: |
+          dbmate() {
+            docker run --rm --network host -e DATABASE_URL \
+              -v "$GITHUB_WORKSPACE/db/migrations:/db/migrations" \
+              "$DBMATE_IMAGE" --no-dump-schema -d /db/migrations "$@"
+          }
+          count=$(ls db/migrations/*.sql | wc -l)
+          for _ in $(seq "$count"); do dbmate rollback; done
+          dbmate status
+          dbmate up --strict
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15  # keep at Neon's major version
+        env:
+          POSTGRES_DB: neo_db
+          POSTGRES_USER: neo_user
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U neo_user -d neo_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Read by the pytest database fixtures; each run builds its own schema from db/migrations.
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_NAME: neo_db
+      DB_USER: neo_user
+      DB_PASSWORD: ci_password
+      TESTS_REQUIRE_DB: "1"  # no database here is a failure, not hundreds of quiet skips
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: uv.lock
+      - name: Install (exactly the locked versions)
+        run: |
+          pip install "uv==$UV_VERSION"
+          scripts/install_locked.sh dev
+      - name: Run tests (coverage must not drop below the floor)
+        run: pytest --cov --cov-report=term --cov-fail-under=94
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:  # for /readyz: the started container must reach a database
+        image: postgres:15
+        env:
+          POSTGRES_DB: neo_db
+          POSTGRES_USER: neo_user
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U neo_user -d neo_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_PORT: "5432"
+      DB_NAME: neo_db
+      DB_USER: neo_user
+      DB_PASSWORD: ci_password
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build the image (the same Dockerfile Cloud Run builds)
+        run: docker build -t astraea:ci .
+      - name: Start it and check it answers like a deploy should
+        run: scripts/smoke_image.sh astraea:ci
+      - name: Scan it (fails on HIGH or CRITICAL with a fix available)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --quiet --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 astraea:ci

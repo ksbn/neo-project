@@ -4,11 +4,13 @@ Database tests run against the PostgreSQL configured in .env (the Docker
 container), inside a throwaway schema built from db/migrations. Every test runs
 in a transaction that is always rolled back, and the schema is dropped at the
 end of the session, so real data is never touched. If the database is not
-reachable, database tests are skipped rather than failed.
+reachable, database tests are skipped rather than failed, except where TESTS_REQUIRE_DB=1 (CI): there a
+missing database fails the run instead of quietly skipping most of it.
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Iterator
 from typing import LiteralString, cast
@@ -35,6 +37,8 @@ def db_schema() -> Iterator[tuple[DbConfig, str]]:
         cfg = Settings.load().db()
         admin = connect(cfg, connect_timeout=3, autocommit=True)
     except (ConfigError, StorageError) as exc:
+        if os.environ.get("TESTS_REQUIRE_DB") == "1":
+            pytest.fail(f"TESTS_REQUIRE_DB=1 but PostgreSQL is not available: {exc}", pytrace=False)
         pytest.skip(f"PostgreSQL not available (start it with `docker compose up -d`): {exc}")
 
     name = f"test_{uuid.uuid4().hex[:8]}"
