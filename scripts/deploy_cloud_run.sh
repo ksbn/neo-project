@@ -36,6 +36,8 @@ gcloud run deploy "$SERVICE" \
     --cpu 1 \
     --memory 512Mi \
     --timeout 120 \
+    --startup-probe "httpGet.path=/livez,periodSeconds=2,timeoutSeconds=2,failureThreshold=15" \
+    --liveness-probe "httpGet.path=/livez,periodSeconds=30,timeoutSeconds=5,failureThreshold=3" \
     --quiet
 
 # Each deploy stores a ~330 MB image in Artifact Registry ("cloud-run-source-deploy"), and its free storage is

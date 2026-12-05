@@ -53,6 +53,10 @@ pip install --upgrade pip
 pip install -e ".[dev]"                # the package (editable) plus test, lint and type-check tools
 ```
 
+That installs the newest versions `pyproject.toml` allows. To get exactly what CI tested and the image ships
+(`uv.lock`, every file hash-checked), run `pip install uv && scripts/install_locked.sh dev` instead. After
+changing a dependency in `pyproject.toml`, run `uv lock` and commit `uv.lock`; CI fails if the two disagree.
+
 ### 4. Run the Pipeline
 Fetch and upsert asteroid data for today:
 
@@ -378,8 +382,14 @@ Each file has a `-- migrate:up` section and a `-- migrate:down` section. Rules:
 
 ### CI
 
-[.github/workflows/migrations.yml](.github/workflows/migrations.yml) runs on every push and PR. On a fresh PostgreSQL it:
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push and PR, as five parallel jobs:
 
-1. applies the base branch's migrations, then the PR's with `--strict`, which fails if the PR adds a migration that sorts before one already on the base branch;
-2. rolls every migration back and applies them again, which checks that each `-- migrate:down` really undoes its `up`;
-3. lints with ruff, type-checks with pyright and runs the test suite against the migrated database.
+* **checks**: `uv.lock` matches `pyproject.toml`; ruff, pyright and the OpenAPI lint.
+* **audit**: pip-audit looks up every locked dependency in the vulnerability databases.
+* **migrations**: on a fresh PostgreSQL, it applies the base branch's migrations, then the PR's with `--strict` (fails if the PR adds a migration that sorts before one already on the base branch), then rolls every migration back and applies them again, which checks that each `-- migrate:down` really undoes its `up`.
+* **tests**: the suite on PostgreSQL, with a coverage floor. `TESTS_REQUIRE_DB=1` makes a missing database a failure, not hundreds of skipped tests.
+* **image**: builds the Dockerfile, starts it and checks it like a deploy ([scripts/smoke_image.sh](scripts/smoke_image.sh): `/livez`, `/readyz`, the login page, `401` from the API, not root), then scans it with Trivy (fails on HIGH or CRITICAL issues that have a fix).
+
+Everything is pinned: Python packages in `uv.lock` (the image installs the same hash-checked versions), actions by commit SHA, images by digest. [Dependabot](.github/dependabot.yml) opens weekly update PRs, and CI tests each one.
+
+`/livez` (the process answers) and `/readyz` (it reaches the database) are open without a session and answer only `{"status": ...}`. Cloud Run's startup and liveness probes use `/livez`, so a suspended Neon never restarts the container.

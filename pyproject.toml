@@ -36,6 +36,7 @@ telemetry = [
 dev = [
     "planetary-defense[telemetry]",
     "pytest>=8.0,<10",
+    "pytest-cov>=7.1,<8",  # CI: coverage with a floor (tool.coverage below)
     "responses>=0.25,<1",
     "pyright>=1.1.414,<2",
     "ruff>=0.14,<1",
@@ -70,6 +71,13 @@ testpaths = ["tests"]
 # src: the package without needing an install; tests: support.py and fakes.py
 pythonpath = ["src", "tests"]
 addopts = "-ra"
+
+[tool.coverage.run]
+source = ["planetary_defense"]
+
+[tool.coverage.report]
+skip_covered = true
+show_missing = false
 
 [tool.pyright]
 include = ["src", "tests"]

@@ -90,13 +90,13 @@ def test_the_cloud_build_upload_never_includes_secrets_or_local_folders():
 
 
 def test_telemetry_can_go_to_grafana_cloud_but_is_off_by_default_and_its_token_stays_secret():
-    assert re.search(r'pip install "\.\[telemetry\]"', read("Dockerfile"))
+    assert '"--extra", "telemetry"' in read("Dockerfile")
     template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
     assert (template["TELEMETRY_ENABLED"], template["TELEMETRY_OTLP_HEADERS"]) == ("false", "")
     job = yaml.safe_load(read(".github/workflows/scheduled-run.yml"))["jobs"]["run"]
     assert job["env"]["TELEMETRY_ENABLED"] == "${{ vars.TELEMETRY_ENABLED || 'false' }}"
     assert job["env"]["TELEMETRY_OTLP_HEADERS"] == "${{ secrets.TELEMETRY_OTLP_HEADERS }}"  # never a variable
-    assert any('pip install ".[telemetry]"' in str(s.get("run", "")) for s in job["steps"])
+    assert any("scripts/install_locked.sh telemetry" in str(s.get("run", "")) for s in job["steps"])
 
 
 def test_the_grafana_dashboard_picks_its_data_sources_by_name_so_it_imports_anywhere():
@@ -110,3 +110,58 @@ def test_the_grafana_dashboard_picks_its_data_sources_by_name_so_it_imports_anyw
 def test_the_mcp_endpoint_is_off_by_default_in_the_deployment_template():
     template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
     assert (template["MCP_ENABLED"], template["MCP_TOKEN_SHA256"]) == ("false", "")
+
+
+# --------------------------------------------------------------------------- the build and CI (production readiness)
+
+WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/scheduled-run.yml")
+
+
+def uses(workflow: dict) -> list[str]:
+    return [step["uses"] for job in workflow["jobs"].values() for step in job["steps"] if "uses" in step]
+
+
+def test_the_image_installs_exactly_the_locked_hash_checked_versions_from_pinned_bases():
+    dockerfile = read("Dockerfile")
+    bases = re.findall(r"^FROM (\S+)", dockerfile, re.M)
+    assert len(bases) == 2 and all(re.search(r"@sha256:[0-9a-f]{64}$", b) for b in bases), bases
+    assert "COPY pyproject.toml uv.lock ./" in dockerfile and '"--frozen"' in dockerfile
+    assert "pip install --require-hashes -r /tmp/requirements.txt" in dockerfile
+    assert "pip install --no-deps ." in dockerfile  # nothing resolved at build time
+    assert "pip uninstall --yes pip" in dockerfile  # no installer, and none of its vendored libraries, at runtime
+    assert "uv.lock" not in read(".dockerignore").split() and "uv.lock" not in read(".gcloudignore").split()
+
+
+def test_workflows_pin_actions_by_commit_and_hold_only_read_access():
+    for path in WORKFLOWS:
+        workflow = yaml.safe_load(read(path))
+        assert workflow["permissions"] == {"contents": "read"}, path
+        for action in uses(workflow):
+            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), f"{path}: {action} is not pinned by SHA"
+    env = yaml.safe_load(read(WORKFLOWS[0]))["env"]
+    for image in ("DBMATE_IMAGE", "TRIVY_IMAGE"):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", env[image]), image
+
+
+def test_ci_tests_the_lock_the_image_and_fails_without_a_database():
+    jobs = yaml.safe_load(read(WORKFLOWS[0]))["jobs"]
+    assert set(jobs) == {"checks", "audit", "migrations", "tests", "image"}
+    runs = {name: "\n".join(str(s.get("run", "")) for s in job["steps"]) for name, job in jobs.items()}
+    assert "uv lock --check" in runs["checks"] and "scripts/install_locked.sh dev" in runs["checks"]
+    assert "pip-audit" in runs["audit"] and "--require-hashes" in runs["audit"]
+    assert jobs["tests"]["env"]["TESTS_REQUIRE_DB"] == "1" and "--cov-fail-under=" in runs["tests"]
+    assert "scripts/smoke_image.sh" in runs["image"] and "--exit-code 1" in runs["image"]
+    for name in ("migrations", "tests", "image"):
+        assert jobs[name]["services"]["postgres"]["image"] == jobs["tests"]["services"]["postgres"]["image"], name
+
+
+def test_dependabot_updates_everything_that_is_pinned():
+    ecosystems = {u["package-ecosystem"] for u in yaml.safe_load(read(".github/dependabot.yml"))["updates"]}
+    assert ecosystems == {"uv", "github-actions", "docker"}
+
+
+def test_cloud_run_probes_the_process_not_the_database():
+    script = read("scripts/deploy_cloud_run.sh")
+    # /livez: a suspended or slow Neon must not restart the container (and /healthz is reserved on Cloud Run)
+    assert '--startup-probe "httpGet.path=/livez' in script and '--liveness-probe "httpGet.path=/livez' in script
+    assert "healthz" not in script

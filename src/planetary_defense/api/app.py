@@ -83,7 +83,7 @@ ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 #: Reachable without a session when the login is on: the login page, what it loads, and signing in or out.
 OPEN_PATHS: Final = frozenset({"/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css",
-                               f"{PREFIX}/auth/login", f"{PREFIX}/auth/logout"})
+                               f"{PREFIX}/auth/login", f"{PREFIX}/auth/logout", "/livez", "/readyz"})
 
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);
 #: without it they guess a freshness lifetime and keep serving a stale app.css after an update.
@@ -236,6 +236,26 @@ def create_app(
 
     async def raw_body(request: Request) -> bytes:
         return await request.body()
+
+    # ------------------------------------------------------------ health (for probes and deploy checks)
+    # Not /healthz: Cloud Run reserves paths ending in /healthz. Open without a session, outside openapi.yaml, and
+    # deliberately terse: they say whether, never why (the reason goes to the log).
+
+    @app.get("/livez", include_in_schema=False)
+    def livez() -> JSONResponse:
+        """The process answers requests. No database, so a slow or suspended Neon never restarts the container."""
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/readyz", include_in_schema=False)
+    def readyz() -> JSONResponse:
+        """The process can reach the database (one ``SELECT 1``)."""
+        try:
+            with open_connection() as conn:
+                conn.execute("SELECT 1")
+        except Exception as exc:  # noqa: BLE001 - any failure means not ready
+            logger.warning("Readiness check failed: %s", type(exc).__name__)
+            return JSONResponse({"status": "unavailable"}, status_code=503, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------------------ routes
 
