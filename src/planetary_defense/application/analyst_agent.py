@@ -32,6 +32,7 @@ from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.ports import ChatClient, ToolCall
 from planetary_defense.domain.catalog import ObjectDetail
 from planetary_defense.domain.errors import LlmUnavailable, NeoError
+from planetary_defense.domain.models import ApproachSummary
 from planetary_defense.domain.proposals import (
     PRIORITY_ORDER,
     AgentStep,
@@ -314,32 +315,50 @@ class Investigator:
             raise _ToolError(f"could not read {ref}: {exc}") from exc
 
     def _object(self, args: GetObjectArgs) -> tuple[dict[str, Any], str]:
+        """The object as named fields (no packed strings or positional arrays the model would have to decode)."""
         d = self._detail(args.neo_reference_id)
         r, orbit = d.row, d.orbit.orbit if d.orbit else None
-        size = (f"{r.estimated_diameter_min_km * 1000:.0f}-{r.estimated_diameter_max_km * 1000:.0f} m"
-                if r.estimated_diameter_min_km and r.estimated_diameter_max_km else "unknown")
+        diameter = ({"min": round(r.estimated_diameter_min_km * 1000), "max": round(r.estimated_diameter_max_km * 1000)}
+                    if r.estimated_diameter_min_km and r.estimated_diameter_max_km else None)
         moid_ld = round(au_to_ld(orbit.moid_au), 2) if orbit and orbit.moid_au is not None else None
-        passes = [[a.close_approach_date.isoformat(), _ld(a.miss_distance_km), round(a.relative_velocity_km_s, 1)]
-                  for a in d.approach_history[:3]]
-        alerts = sorted({f"{a.rule}:{a.severity.name.lower()}" for a in d.alerts})
-        payload = {"size": size, "hazardous": r.is_potentially_hazardous, "sentry": r.is_sentry_object,
-                   "orbit_class": orbit.orbit_class if orbit else None, "moid_ld": moid_ld,
-                   "recent_passes_date_ld_kms": passes, "alerts": alerts}
+        worst: dict[str, Any] = {}
+        for alert in d.alerts:  # most severe first: keep each rule's worst, with what it measured
+            worst.setdefault(alert.rule, alert)
+        payload = {
+            "diameter_m": diameter, "absolute_magnitude_h": r.absolute_magnitude_h,
+            "potentially_hazardous": r.is_potentially_hazardous, "sentry": r.is_sentry_object,
+            "orbit": {"class": orbit.orbit_class, "moid_ld": moid_ld} if orbit else None,
+            "recent_passes": [self._pass(a, velocity=True) for a in d.approach_history[:3]],
+            "recorded_passes_total": len(d.approach_history),
+            "alerts": [{"rule": a.rule, "severity": a.severity.name.lower(), "message": a.message,
+                        "date": a.close_approach_date.isoformat() if a.close_approach_date else None}
+                       for a in list(worst.values())[:5]],
+        }
+        size = f"{diameter['min']}-{diameter['max']} m" if diameter else "size unknown"
         summary = (f"{size}, {'PHA' if r.is_potentially_hazardous else 'not PHA'}"
                    f"{', Sentry' if r.is_sentry_object else ''}, "
                    + (f"orbit {orbit.orbit_class or '?'}, MOID {moid_ld} LD" if orbit else "orbit not cached")
-                   + f", {len(d.approach_history)} recorded pass(es), {len(alerts)} alert type(s)")
+                   + f", {len(d.approach_history)} recorded pass(es), {len(worst)} alert type(s)")
         return payload, summary
+
+    def _pass(self, a: ApproachSummary, *, velocity: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {"date": a.close_approach_date.isoformat(), "when": pass_when(a.close_approach_date,
+                                                                                           self._now),
+                               "miss_ld": _ld(a.miss_distance_km)}
+        if velocity:
+            out["velocity_km_s"] = round(a.relative_velocity_km_s, 1)
+        return out
 
     def _upcoming(self, args: UpcomingArgs) -> tuple[dict[str, Any], str]:
         d = self._detail(args.neo_reference_id)
         if d.orbit is None or d.orbit.orbit.approaches is None:
-            return {"tracked": False}, "orbit not cached"
+            return {"orbit_cached": False}, "orbit not cached"
         until = self._today + timedelta(days=round(365.25 * args.years))
         found = [a for a in d.orbit.orbit.approaches if self._today <= a.close_approach_date <= until]
-        payload: dict[str, Any] = {"years": args.years, "count": len(found), "passes_date_ld": [
-            [a.close_approach_date.isoformat(), _ld(a.miss_distance_km)] for a in found[:MAX_PASSES]]}
         closest = min(found, key=lambda a: a.miss_distance_km, default=None)
+        payload: dict[str, Any] = {"years": args.years, "count": len(found),
+                                   "closest": self._pass(closest) if closest else None,
+                                   "passes": [self._pass(a) for a in found[:MAX_PASSES]]}
         if closest is None:
             return payload, f"no predicted passes in {args.years} y"
         return payload, (f"{len(found)} pass(es) in {args.years} y; closest {_ld(closest.miss_distance_km)} LD "
