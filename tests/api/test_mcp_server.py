@@ -114,6 +114,7 @@ def test_the_situation_report_answers_whats_going_on_in_one_call(mcp):
     assert report["closest_latest_pass"]["neo_reference_id"] == NEAR
     assert report["pending_proposals"] == 0
     assert any("stale" in h for h in report["hints"])  # no pipeline run in the test data
+    assert "cached" in report["upcoming_covers"]  # an empty list must not read as "nothing is coming"
 
 
 def test_search_by_name_and_filters_with_names_next_to_ids(mcp):

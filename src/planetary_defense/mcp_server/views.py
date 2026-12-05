@@ -296,6 +296,7 @@ class SituationReport(View):
     objects_by_alert_level: dict[str, int]  # by the worst alert on each object's latest pass
     closest_latest_pass: Closest | None = None
     alerted_passes_next_30_days: list[UpcomingItem]
+    upcoming_covers: str = "objects whose orbit is cached only; an empty list doesn't mean nothing is coming"
     pending_proposals: int
     pending_preview: list[PendingBrief]
     hints: list[str]

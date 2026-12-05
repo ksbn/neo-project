@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 import psycopg
+import pytest
 
 from .conftest import KF54, NEAR, ZOOZVE
 from .test_analyst_agent import Calls, ScriptedChat, client_for, decide, item
@@ -146,7 +147,7 @@ def test_the_agent_sees_updates_and_must_raise_the_priority(seeded):
             return [decide(item(NEAR, priority="low", reason="Keep it as it is, the pass was close but fine."),
                            *[item(i) for i in ids if i != NEAR])]
         if turn_no == 1:
-            return [decide(item(NEAR, priority="critical", threshold=1.0,
+            return [decide(item(NEAR, priority="critical", threshold=2.5,
                                 reason="Passed 0.8 LD, inside the 2 LD threshold: raise to critical."))]
         return "done"
 
@@ -154,7 +155,7 @@ def test_the_agent_sees_updates_and_must_raise_the_priority(seeded):
     body = client_for(seeded, chat).post(ANALYZE, json={}).json()
     near = by_ref(body)[NEAR]
     assert (near["kind"], near["source"], near["suggested_priority"], near["suggested_alert_threshold_ld"]) == (
-        "update", "agent", "critical", 1.0)
+        "update", "agent", "critical", 2.5)
     decide_result = next(r for m in chat.requests[1] if m.get("role") == "tool"
                          for r in [json.loads(m["content"])] if r.get("errors"))
     assert "must raise the priority above low" in decide_result["errors"][0]["error"]
@@ -183,3 +184,43 @@ def test_both_kinds_in_one_run(api):
     body = api.post(ANALYZE, json=RULES_ONLY).json()
     assert {p["neo_reference_id"]: p["kind"] for p in body["proposals"]} == {
         NEAR: "update", ZOOZVE: "watch", KF54: "watch"}
+
+
+@pytest.mark.parametrize(("threshold", "message"), [
+    (0.5, "would not alert on this candidate's own pass at 0.8 LD"),  # NEAR passed 0.8 LD
+    (1.5, "must not lower the alert threshold from 2 LD"),            # watched with 2 LD
+])
+def test_an_update_may_not_make_alerts_rarer(seeded, threshold, message):
+    """A lower threshold alerts on fewer passes: an update raising urgency must not lower it (found in review)."""
+    api = client_for(seeded, None)
+    watch(api, NEAR, "low", 2.0)
+
+    def policy(turn_no: int, ids: list[str], _m: list[dict[str, Any]]) -> Calls | str:
+        if turn_no == 0:
+            return [decide(item(NEAR, priority="critical", threshold=threshold,
+                                reason="Flag its close approaches earlier with a tighter threshold."),
+                           *[item(i) for i in ids if i != NEAR])]
+        if turn_no == 1:
+            return [decide(item(NEAR, priority="critical", threshold=2.0, reason="Raise to critical, keep 2 LD."))]
+        return "done"
+
+    chat = ScriptedChat(policy)
+    near = by_ref(client_for(seeded, chat).post(ANALYZE, json={}).json())[NEAR]
+    assert (near["suggested_priority"], near["suggested_alert_threshold_ld"]) == ("critical", 2.0)
+    errors = [r["errors"][0]["error"] for m in chat.requests[1] if m.get("role") == "tool"
+              for r in [json.loads(m["content"])] if r.get("errors")]
+    assert errors and message in errors[0]
+
+
+def test_the_briefing_says_when_each_pass_was(seeded):
+    seen: list[dict[str, Any]] = []
+
+    def policy(turn_no: int, ids: list[str], messages: list[dict[str, Any]]) -> Calls | str:
+        if turn_no == 0:
+            seen.extend(json.loads(messages[1]["content"])["candidates"])
+            return [decide(*[item(i) for i in ids])]
+        return "done"
+
+    client_for(seeded, ScriptedChat(policy)).post(ANALYZE, json={})
+    when = {c["neo_reference_id"]: c["pass"]["when"] for c in seen}
+    assert when[NEAR] == "2 days ago" and when[ZOOZVE] == "20 days ago"  # today is 2026-11-22

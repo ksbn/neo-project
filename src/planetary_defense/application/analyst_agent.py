@@ -69,9 +69,11 @@ the operator rejected similar proposals, or the pass is distant and no closer pa
 
 Priority: critical = a pass inside 1 LD, or a potentially hazardous object predicted inside 5 LD; high = \
 inside 5 LD, or potentially hazardous with a pass or MOID inside 10 LD; medium = other potentially hazardous \
-or large objects; low = notable but distant. Always suggest alert_threshold_ld for a proposal: a little \
-above the closest distance that should alert the operator (the closest predicted pass, the MOID, or the \
-current pass), at most 100 LD; the operator can change it.
+or large objects; low = notable but distant. Always suggest alert_threshold_ld for a proposal. The operator \
+is alerted when a pass comes closer than the threshold, so a HIGHER threshold alerts on more and earlier \
+passes, a lower one on fewer. Use a little above the closest distance that should alert (the closest predicted \
+pass, the MOID, or the candidate's own pass), at most 100 LD. For an update, never below its pass or its \
+current threshold: that would make its alerts rarer. The operator can change it.
 
 Reason: 1-2 plain sentences. Evidence: up to 5 short facts written for people, with units, e.g. \
 "MOID 9.9 LD" or "closest predicted pass 16.8 LD on 2034-10-31", never field names. Use only numbers \
@@ -245,7 +247,7 @@ class Investigator:
         for c in shortlist:
             steps = out.traces.setdefault(c.neo_reference_id, [shared])
             entry: dict[str, Any] = {"neo_reference_id": c.neo_reference_id, "name": c.name, "kind": c.kind,
-                                     "pass": c.metrics()}
+                                     "pass": {**c.metrics(), "when": _when(c.approach_date, self._today)}}
             if c.kind == "update" and c.current is not None:
                 entry["watchlist_entry"] = c.current.to_json()
                 entry["rules_suggest"] = c.suggested_priority
@@ -361,6 +363,8 @@ class Investigator:
                                      "skip it if the entry already fits")
                 if item.action == "propose" and item.priority is None:
                     raise _ToolError("priority is required to propose")
+                if item.action == "propose" and item.alert_threshold_ld is not None and candidate.kind == "update":
+                    _check_update_threshold(item.alert_threshold_ld, candidate)
                 if item.action == "propose" and len(item.reason) < 20:
                     raise _ToolError("a proposal's reason needs at least 20 characters")
             except (ValidationError, _ToolError) as exc:
@@ -389,3 +393,28 @@ def _brief_error(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()[:3])
     return str(exc)
+
+
+def _when(day: date, today: date) -> str:
+    """A pass date as people say it, so the model never does date arithmetic ("passed today" a day late)."""
+    days = (day - today).days
+    if days == 0:
+        return "today"
+    if days == -1:
+        return "yesterday"
+    if days == 1:
+        return "tomorrow"
+    return f"{-days} days ago" if days < 0 else f"in {days} days"
+
+
+def _check_update_threshold(threshold: float, candidate: Candidate) -> None:
+    """An update's threshold must still alert on the pass behind it and never make the entry's alerts rarer."""
+    pass_ld = round(candidate.miss_distance_ld, 2)
+    if threshold < candidate.miss_distance_ld:
+        raise _ToolError(f"alert_threshold_ld {threshold:g} would not alert on this candidate's own pass at "
+                         f"{pass_ld:g} LD (alerts fire for passes closer than the threshold); use at least "
+                         f"{pass_ld:g}, a little above it")
+    current = candidate.current.alert_threshold_ld if candidate.current else None
+    if current is not None and threshold < current:
+        raise _ToolError(f"an update must not lower the alert threshold from {current:g} LD: a lower threshold "
+                         f"alerts on fewer passes; keep {current:g} or raise it")
