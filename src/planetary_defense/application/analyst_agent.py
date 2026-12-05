@@ -23,7 +23,7 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -39,7 +39,7 @@ from planetary_defense.domain.proposals import (
     PriorityName,
     WatchlistProposal,
 )
-from planetary_defense.domain.units import au_to_ld, km_to_ld
+from planetary_defense.domain.units import ASSUMED_PASS_TIME, PASS_TIME_NOTE, au_to_ld, km_to_ld, pass_when
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +197,11 @@ class Investigator:
 
     def __init__(self, chat: ChatClient, inspect: Callable[[str], ObjectDetail],
                  decisions: Callable[[int], list[WatchlistProposal]], today: date, *,
+                 now: datetime | None = None,
                  max_turns: int = MAX_TURNS, max_tool_calls: int = MAX_TOOL_CALLS) -> None:
         self._chat, self._inspect, self._decisions, self._today = chat, inspect, decisions, today
+        # "when" is measured from now; a clock that isn't on `today` (tests, replays) falls back to midday
+        self._now = now if now is not None and now.date() == today else datetime.combine(today, ASSUMED_PASS_TIME)
         self._max_turns, self._max_calls = max_turns, max_tool_calls
 
     def run(self, shortlist: Sequence[Candidate]) -> AgentOutcome:
@@ -247,7 +250,7 @@ class Investigator:
         for c in shortlist:
             steps = out.traces.setdefault(c.neo_reference_id, [shared])
             entry: dict[str, Any] = {"neo_reference_id": c.neo_reference_id, "name": c.name, "kind": c.kind,
-                                     "pass": {**c.metrics(), "when": _when(c.approach_date, self._today)}}
+                                     "pass": {**c.metrics(), "when": pass_when(c.approach_date, self._now)}}
             if c.kind == "update" and c.current is not None:
                 entry["watchlist_entry"] = c.current.to_json()
                 entry["rules_suggest"] = c.suggested_priority
@@ -261,7 +264,8 @@ class Investigator:
                 entry["object" if tool == "get_object" else "predicted"] = payload
                 steps.append(AgentStep(tool, {**args.model_dump(), "by": "briefing"}, summary))
             candidates.append(entry)
-        return json.dumps({"today": self._today.isoformat(), "operator_decisions": past[0],
+        return json.dumps({"today": self._today.isoformat(), "pass_times": PASS_TIME_NOTE,
+                           "operator_decisions": past[0],
                            "candidates": candidates}, ensure_ascii=False, separators=(",", ":"))
 
     def _past_decisions(self, limit: int) -> tuple[list[dict[str, Any]], str]:
@@ -393,18 +397,6 @@ def _brief_error(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()[:3])
     return str(exc)
-
-
-def _when(day: date, today: date) -> str:
-    """A pass date as people say it, so the model never does date arithmetic ("passed today" a day late)."""
-    days = (day - today).days
-    if days == 0:
-        return "today"
-    if days == -1:
-        return "yesterday"
-    if days == 1:
-        return "tomorrow"
-    return f"{-days} days ago" if days < 0 else f"in {days} days"
 
 
 def _check_update_threshold(threshold: float, candidate: Candidate) -> None:

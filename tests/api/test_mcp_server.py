@@ -147,6 +147,8 @@ def test_get_object_by_name_or_id(mcp):
     assert by_name == by_id
     assert by_name["object"]["name"] == "524522 Zoozve (2002 VE68)"
     assert by_name["next_predicted_pass"]["date"] == "2034-10-31"  # from the cached orbit
+    assert by_name["object"]["latest_pass"]["when"] == "about 20 days ago"  # NOW is 2026-11-22 09:00 UTC
+    assert by_name["next_predicted_pass"]["when"] == "in about 2900 days"
     assert by_name["orbit"]["orbit_class"] == "ATE" and by_name["orbit"]["moid_ld"] == pytest.approx(9.93, abs=0.01)
     assert "semi_major_axis_au" not in by_name["orbit"]
     detailed = ok(mcp, "get_object", {"object": ZOOZVE, "response_format": "detailed"})

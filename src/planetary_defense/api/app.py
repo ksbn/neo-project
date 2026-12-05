@@ -348,7 +348,7 @@ def create_app(
         except ValidationError as exc:
             raise classify(exc.errors(), body=True) from exc
         out = svc.analyze(today(), max_proposals=payload.max_proposals, horizon_days=payload.horizon_days,
-                          use_llm=payload.use_llm)
+                          use_llm=payload.use_llm, now=clock())
         result = AnalysisResultOut(
             candidates=out.candidates, created=out.created, updated=out.updated, unchanged=out.unchanged,
             source=out.source, provider=out.provider, model=out.model,

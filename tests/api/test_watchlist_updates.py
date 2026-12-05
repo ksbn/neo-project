@@ -223,4 +223,4 @@ def test_the_briefing_says_when_each_pass_was(seeded):
 
     client_for(seeded, ScriptedChat(policy)).post(ANALYZE, json={})
     when = {c["neo_reference_id"]: c["pass"]["when"] for c in seen}
-    assert when[NEAR] == "2 days ago" and when[ZOOZVE] == "20 days ago"  # today is 2026-11-22
+    assert when[NEAR] == "about 2 days ago" and when[ZOOZVE] == "about 20 days ago"  # today is 2026-11-22

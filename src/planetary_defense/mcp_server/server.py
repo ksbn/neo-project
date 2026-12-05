@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Final
 
 from mcp.server import MCPServer
@@ -62,7 +62,8 @@ NASA reference ID.
 The watchlist is the operator's: change it (watch_object, approve_proposal, reject_proposal) only when the user \
 asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is approved. Data covers \
 what the pipeline has ingested (see data.last_success_at); future passes are known only for objects whose orbit \
-is cached. Say so when it matters instead of guessing.\
+is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say so when it \
+matters instead of guessing.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -151,7 +152,7 @@ def _next(total: int, offset: int, returned: int) -> int | None:
 
 
 def _upcoming(reader: UpcomingReader, rules: tuple[Rule, ...], today: date, within_days: int,
-              min_severity: Severity | None) -> list[v.UpcomingItem]:
+              min_severity: Severity | None, now: datetime) -> list[v.UpcomingItem]:
     passes = reader.upcoming_approaches(today, today + timedelta(days=within_days), 2000)
     worst: dict[tuple[str, date], Any] = {}
     for alert in score_upcoming(passes, rules):
@@ -168,7 +169,8 @@ def _upcoming(reader: UpcomingReader, rules: tuple[Rule, ...], today: date, with
         items.append(v.UpcomingItem(
             neo_reference_id=p.neo_reference_id, name=p.name, potentially_hazardous=p.is_potentially_hazardous,
             diameter_max_m=round(p.estimated_diameter_max_km * 1000, 1) if p.estimated_diameter_max_km else None,
-            days_from_today=(p.approach.close_approach_date - today).days, predicted_pass=v.Pass.of(p.approach),
+            days_from_today=(p.approach.close_approach_date - today).days,
+            predicted_pass=v.Pass.of(p.approach, now),
             predicted_alert=v.AlertView.of(alert) if alert is not None else None))
     return items
 
@@ -194,14 +196,14 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Start here. The state of near-Earth objects and of the operator's work in one call: how fresh the data
         is, totals, objects per alert level, the closest recent pass, alerted passes predicted in the next 30
         days, and pending Watchlist Analyst proposals. Use the other tools to dig into what it shows."""
-        today = backend.today()
+        today, now = backend.today(), backend.clock()
         with _errors(), backend.overview() as o:
             summary = o.catalog.summary(today)
             status = o.runs.pipeline_status()
             pending, pending_total = o.proposals.proposals(ProposalStatus.PENDING, 3, 0)
-            ahead = _upcoming(o.upcoming, backend.rules, today, 30, Severity.WATCH)
+            ahead = _upcoming(o.upcoming, backend.rules, today, 30, Severity.WATCH, now)
         last_ok, run = status.last_success_at, status.last_run
-        hours = round((backend.clock() - last_ok).total_seconds() / 3600, 1) if last_ok else None
+        hours = round((now - last_ok).total_seconds() / 3600, 1) if last_ok else None
         hints = []
         if hours is None or hours > 36:
             hints.append("The data may be stale: the pipeline has not succeeded in the last 36 hours.")
@@ -221,7 +223,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             watched=summary.watched_objects,
             objects_by_alert_level={severity_name(k): n for k, n in sorted(summary.alert_counts.items())},
             closest_latest_pass=v.Closest(neo_reference_id=closest[0], name=closest[1],
-                                          latest_pass=v.Pass.of(closest[2])) if closest else None,
+                                          latest_pass=v.Pass.of(closest[2], now)) if closest else None,
             alerted_passes_next_30_days=ahead[:5], pending_proposals=pending_total,
             pending_preview=[v.PendingBrief(proposal_id=p.id, name=p.name, kind=p.kind,
                                             suggested_priority=p.suggested_priority) for p in pending],
@@ -256,7 +258,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                 hazardous=potentially_hazardous, max_distance_ld=max_miss_distance_ld,
                 min_severity=_severity(min_alert_level), approach_from=passed_from, approach_to=passed_to,
                 watched=watched, sort=sort, limit=limit, offset=offset))
-        items = [v.ObjectItem.of(r, response_format) for r in page.rows]
+        items = [v.ObjectItem.of(r, response_format, backend.clock()) for r in page.rows]
         nxt = _next(page.total, offset, len(items))
         hint = None
         if not items:
@@ -273,7 +275,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         to Earth's) and how it is watched. A name matching several objects returns the choices."""
         with _errors(), backend.catalog() as catalog:
             detail = catalog.get_object(_resolve(catalog, object))
-        return _result(v.ObjectReport.of(detail, backend.today(), response_format))
+        return _result(v.ObjectReport.of(detail, backend.today(), response_format, backend.clock()))
 
     @mcp.tool(title="Upcoming passes", annotations=READ)
     def list_upcoming_passes(
@@ -288,7 +290,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         cached (orbits are cached when an object is inspected or its trajectory drawn)."""
         today = backend.today()
         with _errors(), backend.upcoming() as reader:
-            items = _upcoming(reader, backend.rules, today, within_days, _severity(min_alert_level))
+            items = _upcoming(reader, backend.rules, today, within_days, _severity(min_alert_level),
+                              backend.clock())
         page = items[offset:offset + limit]
         nxt = _next(len(items), offset, len(page))
         hint = (f"{len(items)} passes; continue with offset={nxt} or raise min_alert_level." if nxt is not None
@@ -321,7 +324,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         "detailed" adds the agent's evidence."""
         with _errors(), backend.proposals() as store:
             found, total = store.proposals(status, limit, offset)
-        items = [v.ProposalItem.of(p, response_format) for p in found]
+        items = [v.ProposalItem.of(p, response_format, backend.clock()) for p in found]
         hint = None
         if not items and status is ProposalStatus.PENDING and offset == 0:
             hint = "Nothing pending. run_watchlist_analyst looks for new candidates (if the user wants that)."
@@ -383,8 +386,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         changes the watchlist itself. Passes already proposed are not proposed again, so re-running is safe. Can
         take up to a minute when the LLM investigates."""
         with _errors(), backend.analyst() as analyst:
-            out = analyst.analyze(backend.today(), max_proposals=max_proposals, horizon_days=horizon_days,
-                                    use_llm=use_llm)
+            out = analyst.analyze(backend.today(), now=backend.clock(), max_proposals=max_proposals,
+                                  horizon_days=horizon_days, use_llm=use_llm)
         hint = ("Show the user the proposals; approve or reject only on their word." if out.proposals
                 else "No new proposals: every candidate pass was already decided.")
         return _result(v.AnalysisView(
@@ -392,7 +395,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             decided_by=out.source, model=out.model, fallback_reason=out.fallback_reason if out.fallback_used else None,
             skipped=[v.SkippedItem(neo_reference_id=x.neo_reference_id, name=x.name, reason=x.reason)
                      for x in out.skipped],
-            proposals=[v.ProposalItem.of(p, "concise") for p in out.proposals], hint=hint))
+            proposals=[v.ProposalItem.of(p, "concise", backend.clock()) for p in out.proposals], hint=hint))
 
     @mcp.tool(title="Approve a proposal",
               annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True,
@@ -422,6 +425,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         again. Only on the user's explicit decision."""
         with _errors(), backend.analyst() as analyst:
             rejected = analyst.reject(proposal_id.lower())
-        return _result(v.WriteResult(outcome="rejected", proposal=v.ProposalItem.of(rejected, "concise")))
+        return _result(v.WriteResult(outcome="rejected",
+                                     proposal=v.ProposalItem.of(rejected, "concise", backend.clock())))
 
     return mcp

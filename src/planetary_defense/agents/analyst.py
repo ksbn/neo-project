@@ -17,7 +17,7 @@ import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import IntEnum
 from typing import Any, Final
 
@@ -196,7 +196,7 @@ def main(
             chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
             with open_analyst(settings, chat, missing) as analyst:
                 out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only,
-                                      horizon_days=horizon)
+                                      horizon_days=horizon, now=datetime.now(UTC))
         finally:
             if providers is not None:
                 from planetary_defense.infrastructure import telemetry as otel
