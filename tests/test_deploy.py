@@ -105,3 +105,8 @@ def test_the_grafana_dashboard_picks_its_data_sources_by_name_so_it_imports_anyw
     variables = {v["name"]: v for v in yaml.safe_load(dashboard)["templating"]["list"]}
     assert {name: v["type"] for name, v in variables.items()} == {
         "prometheus": "datasource", "loki": "datasource", "tempo": "datasource"}
+
+
+def test_the_mcp_endpoint_is_off_by_default_in_the_deployment_template():
+    template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
+    assert (template["MCP_ENABLED"], template["MCP_TOKEN_SHA256"]) == ("false", "")

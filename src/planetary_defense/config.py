@@ -7,6 +7,7 @@ Adapters never read ``os.environ`` themselves.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import timedelta
@@ -99,6 +100,14 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     if raw in {"0", "false", "no", "off"}:
         return False
     raise ConfigError(f"{name} must be true or false, got {raw!r}")
+
+
+@dataclass(frozen=True)
+class McpConfig:
+    """The MCP endpoint (ADR 0010). ``token_sha256`` None: no token (local development only)."""
+
+    token_sha256: str | None = field(default=None, repr=False)
+    read_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,6 +214,25 @@ class Settings:
             raise ConfigError("AUTH_SESSION_HOURS must be between 0 and 720")
         return AuthConfig(env.get("AUTH_USERNAME") or "operator", password_hash, secret, hours,
                           _flag(env, "AUTH_COOKIE_SECURE", True))
+
+    def mcp(self) -> McpConfig | None:
+        """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.
+
+        Raises:
+            ConfigError: the token digest is malformed, or the app has an operator login (AUTH_REQUIRED or a
+                password hash) but no MCP_TOKEN_SHA256: a private app's MCP endpoint is never open.
+        """
+        env = {k: (v or "").strip() for k, v in self.env.items()}
+        if not _flag(env, "MCP_ENABLED", False):
+            return None
+        digest = env.get("MCP_TOKEN_SHA256", "").lower() or None
+        if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ConfigError("MCP_TOKEN_SHA256 must be 64 hex characters (create it with `neo-mcp --new-token`)")
+        private = _flag(env, "AUTH_REQUIRED", False) or bool(env.get("AUTH_PASSWORD_HASH"))
+        if digest is None and private:
+            raise ConfigError("MCP_ENABLED with the operator login needs MCP_TOKEN_SHA256 "
+                              "(create it with `neo-mcp --new-token`)")
+        return McpConfig(digest, _flag(env, "MCP_READ_ONLY", False))
 
     def forwarded_allow_ips(self) -> str:
         """Proxies whose X-Forwarded-For is trusted (FORWARDED_ALLOW_IPS; "*" behind Cloud Run)."""

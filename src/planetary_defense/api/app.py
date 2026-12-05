@@ -13,8 +13,8 @@ which refer to dependencies defined inside :func:`create_app`.
 import logging
 import re
 import uuid as uuidlib
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route
 
 from planetary_defense.api import auth as sessions
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
@@ -58,7 +59,7 @@ from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.enrich_orbit import DEFAULT_MAX_AGE
 from planetary_defense.application.ports import ChatClient, OrbitSource
 from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
-from planetary_defense.config import AuthConfig
+from planetary_defense.config import AuthConfig, McpConfig
 from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
 from planetary_defense.domain.errors import NeoError
@@ -72,6 +73,7 @@ from planetary_defense.web.viewport.bridge import INDEX_HTML, SCENE_JS, TEXTURE_
 logger = logging.getLogger(__name__)
 
 PREFIX: Final = "/api/v1"
+MCP_PATH: Final = "/mcp"  # ADR 0010
 ROOT: Final = Path(__file__).resolve().parents[3]
 CONTRACT: Final = ROOT / "openapi.yaml"
 STATIC: Final = Path(__file__).resolve().parent.parent / "web" / "static"
@@ -115,6 +117,7 @@ def create_app(
     auth: AuthConfig | None = None,
     login_limiter: RateLimiter | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    mcp: McpConfig | None = None,
 ) -> FastAPI:
     """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only.
 
@@ -123,20 +126,44 @@ def create_app(
 
     ``auth``: the operator login (ADR 0007); None = no sign-in (local development). With it, every API call
     needs the session cookie (401 otherwise) and every page redirects to /login.html until signed in.
+
+    ``mcp``: also serve the MCP server for LLM agents at /mcp (ADR 0010); it has its own bearer token instead
+    of the session cookie.
     """
     rules = default_rules(thresholds)
     criteria = ProposalCriteria.from_thresholds(thresholds or AlertThresholds())
     reads = read_limiter or RateLimiter(capacity=240, per_second=4)
     writes = write_limiter or RateLimiter(capacity=20, per_second=0.2)
     logins = login_limiter or RateLimiter(capacity=10, per_second=0.05)  # then one attempt per 20 s
-    app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None)
+    mcp_app: Any = None
+    lifespan: Any = None
+    if mcp is not None:
+        from planetary_defense.mcp_server.http import http_app
+        from planetary_defense.mcp_server.server import Backend, build_server
+
+        mcp_server = build_server(Backend(open_connection, today=today, clock=clock, thresholds=thresholds, llm=llm,
+                                          llm_missing_reason=llm_missing_reason), allow_writes=not mcp.read_only)
+        mcp_app = http_app(mcp_server, mcp.token_sha256)
+
+        @asynccontextmanager
+        async def run_mcp(_app: FastAPI) -> AsyncIterator[None]:
+            async with mcp_server.session_manager.run():
+                yield
+
+        lifespan = run_mcp
+
+    app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None,
+                  lifespan=lifespan)
+    if mcp_app is not None:
+        app.router.routes.insert(0, Route(MCP_PATH, endpoint=mcp_app))  # exactly /mcp; not part of openapi.yaml
 
     # ------------------------------------------------------------ plumbing
 
     # Declared first, so it runs inside request_id: even a 401 carries X-Request-ID.
     @app.middleware("http")
     async def require_session(request: Request, call_next: Callable[[Request], Any]) -> Response:
-        if auth is None or request.url.path in OPEN_PATHS:
+        mcp_call = mcp_app is not None and request.url.path == MCP_PATH  # has its own bearer token
+        if auth is None or request.url.path in OPEN_PATHS or mcp_call:
             return await call_next(request)
         session = sessions.read(auth, request.cookies.get(sessions.COOKIE), clock())
         if session is not None:
@@ -499,9 +526,18 @@ def main() -> None:  # pragma: no cover - starts a server
             llm = HttpLlmClient(llm_config)
             logging.getLogger(__name__).info("Watchlist Analyst agent runs on %s (%s)", llm.provider, llm.model)
 
+    try:
+        mcp = settings.mcp()
+    except ConfigError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
+    if mcp is not None:
+        logging.getLogger(__name__).info("MCP server for agents at /mcp (%s, %s)",
+                                         "token required" if mcp.token_sha256 else "no token: localhost only",
+                                         "read-only" if mcp.read_only else "read and write")
     app = create_app(open_connection, open_orbit_source=open_orbit_source,
                      orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
-                     llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds(), auth=auth)
+                     llm_missing_reason=llm_missing_reason, thresholds=settings.alert_thresholds(), auth=auth,
+                     mcp=mcp)
     try:
         telemetry_config = settings.telemetry()
     except ConfigError as exc:

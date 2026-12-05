@@ -147,6 +147,34 @@ schedule can send theirs to your own Grafana Cloud stack instead (free tier: 10k
 The headers are only accepted with an `https://` endpoint (or `localhost`), so the token can't leave unencrypted.
 To switch telemetry off again, set `TELEMETRY_ENABLED` back to `"false"` and redeploy (and the variable to `false`).
 
+## 7. Optional: the MCP endpoint for agents
+
+`neo-api` can serve the MCP server for LLM agents at `/mcp` ([ADR 0010](adr/0010-mcp-server-for-llm-agents.md)).
+It has its own token, separate from the operator login, and opens nothing else.
+
+1. On your Mac: `neo-mcp --new-token`. It prints two lines: the `Authorization: Bearer ...` header for the agent,
+   and `MCP_TOKEN_SHA256=...` for the server. The token is shown once; keep it like a password.
+2. In `deploy/cloudrun.env.yaml`:
+
+   ```yaml
+   MCP_ENABLED: "true"
+   MCP_TOKEN_SHA256: "<the 64-character digest>"
+   MCP_READ_ONLY: "false"   # "true": agents can read but not change the watchlist
+   ```
+
+   and run `scripts/deploy_cloud_run.sh`. The app refuses to start with `MCP_ENABLED` and no digest.
+3. In the agent, for example Claude Code:
+
+   ```bash
+   claude mcp add --transport http astraea https://...run.app/mcp --header "Authorization: Bearer <token>"
+   ```
+
+   Cursor and VS Code: an `mcp.json` entry with `"url"` and `"headers": {"Authorization": "Bearer <token>"}`.
+4. Check: ask the agent "What's the situation in ASTRAEA?". It calls `get_situation_report`.
+
+To revoke access, create a new token and redeploy with its digest; the old token stops working. To switch it off,
+set `MCP_ENABLED` to `"false"` and redeploy.
+
 ## Updating the deployment
 
 After merging changes into `main`:
@@ -176,3 +204,5 @@ After merging changes into `main`:
 | Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |
 | Grafana Cloud stays empty; the app logs `Failed to export ... 401` | The header is wrong: build it from the Instance ID (not the stack name) and a token with the three `:write` scopes. |
 | `TELEMETRY_OTLP_HEADERS would be sent over plain http` | The endpoint starts with `http://`: use Grafana Cloud's `https://` endpoint. |
+| The app doesn't start: `MCP_ENABLED with the operator login needs MCP_TOKEN_SHA256` | Add the digest from `neo-mcp --new-token`, or set `MCP_ENABLED` to `"false"`. |
+| The agent gets `401` from `/mcp` | The header must be exactly `Authorization: Bearer <token>`, and the token must belong to the configured digest. |

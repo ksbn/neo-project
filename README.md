@@ -263,6 +263,47 @@ from every span, and headers, cookies and passwords are never recorded. `neo-ana
 stack ([docs/deploy.md](docs/deploy.md), step 6); the same dashboard imports there unchanged. Stop the stack with `docker compose --profile observability down` (data is kept in the
 `neo_lgtm_data` volume).
 
+### 10. MCP: ASTRAEA for LLM agents (Claude, ChatGPT, Cursor, ...)
+
+An **MCP server** lets your own chat agent use ASTRAEA ([ADR 0010](docs/adr/0010-mcp-server-for-llm-agents.md)):
+"what's going on today?", "tell me about Zoozve", "anything close in the next year?", "run the analyst and go
+through the proposals with me". Ten tools, designed for agents: names instead of bare IDs, short answers by default
+(`response_format: "detailed"` for more), hints on what to do next, and honest read-only/destructive hints so the
+client asks before changing your watchlist. Two prompts, **daily_briefing** and **review_proposals**, show up as
+slash commands.
+
+| Tool | What it does |
+|---|---|
+| `get_situation_report` | Start here: data freshness, totals, alert levels, closest pass, alerted passes in 30 days, pending proposals |
+| `search_objects` | Find objects by name and filters (alert level, hazardous, distance, dates, watched) |
+| `get_object` | Everything about one object, by name ("Zoozve") or NASA ID |
+| `list_upcoming_passes` | Predicted passes, scored by the anomaly rules in advance |
+| `get_watchlist`, `list_watchlist_proposals` | The watchlist and the analyst's proposals |
+| `watch_object`, `run_watchlist_analyst`, `approve_proposal`, `reject_proposal` | Writes (left out with `--read-only` / `MCP_READ_ONLY=true`) |
+
+**Locally (stdio):** the client starts `neo-mcp`, which reads `.env` like `neo-api`.
+
+```bash
+claude mcp add astraea -- /path/to/neo-project/venv/bin/neo-mcp       # Claude Code
+```
+
+Claude Desktop (`claude_desktop_config.json`), Cursor (`.cursor/mcp.json`) and VS Code take the same command:
+
+```json
+{"mcpServers": {"astraea": {"command": "/path/to/neo-project/venv/bin/neo-mcp", "args": ["--read-only"]}}}
+```
+
+**Remote (HTTP):** `neo-api` serves it at `/mcp` when `MCP_ENABLED=true`. With the operator login it needs a token:
+`neo-mcp --new-token` prints the token (for the client) and `MCP_TOKEN_SHA256` (for the server). For the deployed
+app see [docs/deploy.md](docs/deploy.md), step 7.
+
+```bash
+claude mcp add --transport http astraea https://YOUR-APP.run.app/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+ChatGPT's app and claude.ai's web connectors accept only OAuth (or no authentication) for remote servers, which
+ASTRAEA doesn't offer yet: use one of the clients above, or the OpenAI/Anthropic APIs' MCP support with the header.
+
 ### Two tiers of data
 
 * **Tier 1, batch (`/feed`):** each pipeline window is validated, stored, and scored by the anomaly rules; `AlertRecorder` saves the alerts to `anomaly_alerts`. Re-running a date range replaces that range's alerts, so changed thresholds apply to it.

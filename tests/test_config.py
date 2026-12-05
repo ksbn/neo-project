@@ -116,3 +116,18 @@ def test_db_sslmode_defaults_to_prefer_and_is_validated():
     assert Settings({**DB, "DB_SSLMODE": "require"}).db().sslmode == "require"
     with pytest.raises(ConfigError, match="DB_SSLMODE"):
         Settings({**DB, "DB_SSLMODE": "yes please"}).db()
+
+
+def test_mcp_is_off_unless_enabled_and_a_private_app_needs_a_token():
+    from planetary_defense.config import McpConfig
+
+    digest = "ab" * 32
+    assert Settings({}).mcp() is None
+    assert Settings({"MCP_ENABLED": "true"}).mcp() == McpConfig(None, False)  # local development: no login
+    on = Settings({"MCP_ENABLED": "true", "MCP_TOKEN_SHA256": digest.upper(), "MCP_READ_ONLY": "true"}).mcp()
+    assert on == McpConfig(digest, True) and digest not in repr(on)
+    for private in ({"AUTH_REQUIRED": "true"}, {"AUTH_PASSWORD_HASH": "scrypt:1:2:3:4:5"}):
+        with pytest.raises(ConfigError, match="needs MCP_TOKEN_SHA256"):
+            Settings({"MCP_ENABLED": "true", **private}).mcp()
+    with pytest.raises(ConfigError, match="64 hex"):
+        Settings({"MCP_ENABLED": "true", "MCP_TOKEN_SHA256": "not-a-digest"}).mcp()

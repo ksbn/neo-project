@@ -18,6 +18,8 @@ dependencies = [
     "anthropic>=2.14,<3",  # the briefing agent (agents/)
     # Vendor-neutral telemetry API (ADR 0009): a no-op until `telemetry` is installed and TELEMETRY_ENABLED is true
     "opentelemetry-api>=1.45,<1.46",  # 1.46 changed get_logger; FastAPI 0.165 calls the old one
+    # The MCP server for LLM agents (ADR 0010): protocol 2026-07-28. Capped at the tested minor, like OTel.
+    "mcp>=2.3,<2.4",
 ]
 
 [project.optional-dependencies]
@@ -52,6 +54,8 @@ neo-api = "planetary_defense.api.app:main"
 neo-briefing = "planetary_defense.agents.briefing:main"
 # The Watchlist Analyst, once: propose objects to watch (the daily job runs it when ANALYST_ENABLED=true)
 neo-analyst = "planetary_defense.agents.analyst:main"
+# The MCP server for LLM agents over stdio (Claude Desktop, Claude Code, Cursor, ...); --new-token for HTTP
+neo-mcp = "planetary_defense.mcp_server.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
