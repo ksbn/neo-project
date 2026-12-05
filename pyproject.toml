@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "requests>=2.32,<3",
-    "psycopg[binary]>=3.2,<4",
+    "psycopg[binary,pool]>=3.2,<4",  # pool: neo-api and neo-mcp reuse connections within a burst
     "python-dotenv>=1.0,<2",
     "pydantic>=2.7,<3",
     "fastapi>=0.165,<1",

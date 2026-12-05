@@ -11,8 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 
 
 def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a server or prints a secret
@@ -36,7 +35,7 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
 
     from planetary_defense.config import Settings
     from planetary_defense.domain.errors import ConfigError
-    from planetary_defense.infrastructure.db import connect
+    from planetary_defense.infrastructure.db import open_pool, pooled
     from planetary_defense.mcp_server.server import Backend, build_server
 
     logging.basicConfig(stream=sys.stderr, level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
@@ -49,10 +48,10 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
     except ConfigError as exc:
         raise SystemExit(f"Configuration error: {exc}") from None
 
-    @contextmanager
-    def open_connection() -> Iterator[psycopg.Connection]:
-        with connect(db, connect_timeout=5, application_name="neo-mcp") as conn:
-            yield conn
+    pool = open_pool(db, application_name="neo-mcp")
+
+    def open_connection() -> AbstractContextManager[psycopg.Connection]:
+        return pooled(pool)  # an agent's tool calls come in bursts: reuse the connection, close it when idle
 
     llm = None
     llm_missing_reason = "no LLM provider is configured"
@@ -77,6 +76,7 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
     try:
         server.run("stdio")
     finally:
+        pool.close()
         if providers is not None:
             from planetary_defense.infrastructure import telemetry as otel
 
