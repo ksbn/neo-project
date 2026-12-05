@@ -39,3 +39,6 @@ DECISIONS = meter.create_counter(
     description="Operator decisions on proposals, by decision (approve/reject) and result")
 LOGINS = meter.create_counter(
     "astraea.auth.logins", unit="{attempt}", description="Sign-in attempts, by outcome (success, invalid, limited)")
+MCP_TOOL_CALLS = meter.create_counter(
+    "astraea.mcp.tool_calls", unit="{call}",
+    description="MCP tool calls by tool and outcome: ok or the error code (ADR 0010)")

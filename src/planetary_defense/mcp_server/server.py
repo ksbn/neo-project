@@ -20,37 +20,33 @@ at ``/mcp`` over Streamable HTTP (:mod:`planetary_defense.mcp_server.http`).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field, StringConstraints
 
 from planetary_defense.api.schemas import PriorityName, SeverityName, severity_name
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.ports import UpcomingReader
 from planetary_defense.application.upcoming import score_upcoming
 from planetary_defense.domain.anomaly_rules import Rule
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
-from planetary_defense.domain.errors import (
-    AlreadyWatched,
-    IdempotencyKeyReused,
-    InvalidTransition,
-    LlmUnavailable,
-    NeoError,
-    NotFound,
-    StorageError,
-    UnknownObject,
-)
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import ApprovalChoice, ProposalStatus
 from planetary_defense.mcp_server import views as v
 from planetary_defense.mcp_server.backend import Backend
+from planetary_defense.mcp_server.errors import AgentError, as_result, classify, from_domain
 from planetary_defense.mcp_server.views import ResponseFormat
+
+logger = logging.getLogger(__name__)
 
 NAME: Final = "astraea"
 INSTRUCTIONS: Final = """\
@@ -63,10 +59,16 @@ The watchlist is the operator's: change it (watch_object, approve_proposal, reje
 asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is approved. Data covers \
 what the pipeline has ingested (see data.last_success_at); future passes are known only for objects whose orbit \
 is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say so when it \
-matters instead of guessing.\
+matters instead of guessing. A failed call returns {"error": {code, message, fix, retryable}}: follow fix, and \
+call again unchanged only if retryable.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+SortName = Literal["newest_pass", "oldest_pass", "closest", "farthest", "fastest", "slowest", "largest", "name"]
+#: Plain words for agents, mapped to the catalog's sort keys (the REST API keeps its own).
+SORTS: Final[dict[str, SortKey]] = {
+    "newest_pass": "-approach_date", "oldest_pass": "approach_date", "closest": "distance", "farthest": "-distance",
+    "fastest": "-velocity", "slowest": "velocity", "largest": "-diameter", "name": "name"}
 MAX_PAGE: Final = 50
 Format = Annotated[ResponseFormat, Field(description='"concise" (default) answers most questions; "detailed" adds '
                                                      "orbit elements, more passes and the agent's evidence.")]
@@ -93,33 +95,37 @@ def _result(view: v.View) -> CallToolResult:
 
 @contextmanager
 def _errors() -> Iterator[None]:
-    """Project errors as messages the model can act on; never the database driver's text."""
+    """Project errors as structured agent errors (errors.from_domain); never the database driver's text."""
     try:
         yield
     except ToolError:
         raise
-    except NotFound as exc:
-        raise ToolError(f"{exc} Find it with search_objects (by name) first.") from exc
-    except UnknownObject as exc:
-        raise ToolError(f"{exc} Only objects already ingested can be watched; find them with search_objects.") \
-            from exc
-    except AlreadyWatched as exc:
-        raise ToolError(f"{exc} Its settings change only through an update proposal: run run_watchlist_analyst, "
-                        "or tell the user to edit it in the dashboard.") from exc
-    except InvalidTransition as exc:
-        raise ToolError(f"{exc} Check its status with list_watchlist_proposals.") from exc
-    except IdempotencyKeyReused as exc:
-        raise ToolError(str(exc)) from exc
-    except LlmUnavailable as exc:
-        raise ToolError(f"The LLM provider is unavailable ({exc}); retry with use_llm=false for rule-based "
-                        "proposals.") from exc
-    except StorageError as exc:
-        raise ToolError("ASTRAEA's database is unavailable right now. Retry in a minute; if it persists, tell the "
-                        "user.") from exc
-    except ValueError as exc:
-        raise ToolError(f"Invalid arguments: {exc}") from exc
-    except NeoError as exc:
-        raise ToolError(f"This data is unavailable right now ({type(exc).__name__}).") from exc
+    except Exception as exc:
+        mapped = from_domain(exc)
+        if mapped is None:
+            raise
+        raise mapped from exc
+
+
+class AstraeaServer(MCPServer):
+    """The SDK's server with one error shape: every failed call becomes an ``{"error": {...}}`` result."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except MCPError:
+            raise
+        except Exception as exc:
+            body = classify(exc, name, sorted(t.name for t in await self.list_tools()))
+            if body.code == "INVALID_ARGUMENTS":
+                logger.info("MCP tool %s rejected arguments: %s", name, body.field)
+            else:
+                logger.info("MCP tool %s failed: %s", name, body.code)
+            telemetry.MCP_TOOL_CALLS.add(1, {"tool": name if body.code != "UNKNOWN_TOOL" else "unknown",
+                                             "outcome": body.code})
+            return as_result(body)
+        telemetry.MCP_TOOL_CALLS.add(1, {"tool": name, "outcome": "ok"})
+        return result
 
 
 def _resolve(catalog: CatalogService, ref: str) -> str:
@@ -132,8 +138,9 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
     page = catalog.list_objects(ObjectQuery(q=ref, sort="name", limit=6))
     rows = page.rows
     if not rows:
-        raise ToolError(f'No stored object has the ID "{ref}" or a name containing it. Try a shorter part of the '
-                        'name (e.g. the designation "2024 YR4"), or search_objects with filters.')
+        raise AgentError("NOT_FOUND", f'No stored object has the ID "{ref}" or a name containing it.',
+                         'Try a shorter part of the name (e.g. the designation "2024 YR4"), or search_objects with '
+                         "filters.", field="object")
     if len(rows) == 1:
         return rows[0].neo_reference_id
     wanted = ref.casefold()
@@ -141,14 +148,34 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
                                             r.name.split("(")[0].strip().casefold()}]
     if len(exact) == 1:
         return exact[0].neo_reference_id
-    choices = "; ".join(f"{r.name} = {r.neo_reference_id}" for r in rows[:5])
-    more = f" (and {page.total - 5} more)" if page.total > 5 else ""
-    raise ToolError(f'"{ref}" matches {page.total} objects: {choices}{more}. Call again with one '
-                    "neo_reference_id.")
+    more = f" (showing 5 of {page.total})" if page.total > 5 else ""
+    raise AgentError("AMBIGUOUS_OBJECT", f'"{ref}" matches {page.total} objects{more}.',
+                     "Call again with one of the choices' neo_reference_id (the number after the name).",
+                     field="object", choices=[f"{r.name} = {r.neo_reference_id}" for r in rows[:5]])
 
 
 def _next(total: int, offset: int, returned: int) -> int | None:
     return offset + returned if offset + returned < total else None
+
+
+def _args(**given: Any) -> dict[str, Any]:
+    """The arguments worth repeating in a next step: set ones, minus defaults (pass ``(value, default)``)."""
+    out = {}
+    for name, value in given.items():
+        if isinstance(value, tuple):
+            value, default = value
+            if value == default:
+                continue
+        if value is not None:
+            out[name] = value.isoformat() if isinstance(value, date) else value
+    return out
+
+
+def _more(tool: str, args: dict[str, Any], next_offset: int | None) -> list[v.NextStep] | None:
+    """The call for the next page, ready to make as is."""
+    if next_offset is None:
+        return None
+    return [v.NextStep(tool=tool, args={**args, "offset": next_offset}, why="the next page")]
 
 
 def _upcoming(reader: UpcomingReader, rules: tuple[Rule, ...], today: date, within_days: int,
@@ -186,7 +213,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
     """The MCP server over ``backend``; without ``allow_writes`` only the read tools exist."""
     from planetary_defense.infrastructure.telemetry import _version
 
-    mcp = MCPServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
+    mcp = AstraeaServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
                     website_url="https://github.com/ksbn/neo-project")
 
     # ------------------------------------------------------------------ reads
@@ -207,12 +234,18 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         hints = []
         if hours is None or hours > 36:
             hints.append("The data may be stale: the pipeline has not succeeded in the last 36 hours.")
+        steps = []
         if pending_total:
-            hints.append("Review pending proposals with list_watchlist_proposals; approve or reject only if the "
-                         "user asks.")
+            hints.append("Approve or reject proposals only if the user asks.")
+            steps.append(v.NextStep(tool="list_watchlist_proposals", args={},
+                                    why=f"{pending_total} proposal(s) await the operator"))
         if ahead:
-            hints.append("Inspect an alerted pass with get_object, or see more with list_upcoming_passes.")
+            steps.append(v.NextStep(tool="get_object", args={"object": ahead[0].neo_reference_id},
+                                    why=f"the first alerted pass ahead: {ahead[0].name}"))
         closest = summary.closest
+        if closest:
+            steps.append(v.NextStep(tool="get_object", args={"object": closest[0]},
+                                    why=f"the closest recent pass: {closest[1]}"))
         report = v.SituationReport(
             today=today,
             data=v.Freshness(last_success_at=last_ok.astimezone(UTC) if last_ok else None, hours_since_success=hours,
@@ -227,7 +260,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             alerted_passes_next_30_days=ahead[:5], pending_proposals=pending_total,
             pending_preview=[v.PendingBrief(proposal_id=p.id, name=p.name, kind=p.kind,
                                             suggested_priority=p.suggested_priority) for p in pending],
-            hints=hints)
+            hints=hints, next_steps=steps or None)
         return _result(report)
 
     @mcp.tool(title="Search objects", annotations=READ)
@@ -240,11 +273,13 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                                                             "objects (true) or only others (false).")] = None,
         max_miss_distance_ld: Annotated[float | None, Field(gt=0, description="Only objects whose latest pass came "
                                                             "at least this close, in LD.")] = None,
+        passed_within_days: Annotated[int | None, Field(ge=1, le=3653, description="Latest pass in the last N "
+                                                        "days (instead of passed_from).")] = None,
         passed_from: Annotated[date | None, Field(description="Latest pass on or after (YYYY-MM-DD).")] = None,
         passed_to: Annotated[date | None, Field(description="Latest pass on or before (YYYY-MM-DD).")] = None,
         watched: Annotated[bool | None, Field(description="Only watched (true) or unwatched (false).")] = None,
-        sort: Annotated[SortKey, Field(description='"-approach_date" newest pass first (default), "distance" closest '
-                                       'first, "-velocity" fastest, "-diameter" largest, "name".')] = "-approach_date",
+        sort: Annotated[SortName, Field(description="newest_pass (default), oldest_pass, closest, farthest, "
+                                        "fastest, slowest, largest or name.")] = "newest_pass",
         limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 10,
         offset: Offset = 0,
         response_format: Format = "concise",
@@ -252,20 +287,31 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Find stored near-Earth objects by name and filters (combined with AND). Each result has its latest
         recorded pass, the worst alert raised for it, and whether it is watched. Prefer filters to paging through
         everything; for one object's full picture use get_object."""
+        if passed_within_days is not None and passed_from is not None:
+            raise AgentError("INVALID_ARGUMENTS", "Give passed_within_days or passed_from, not both.",
+                             "Drop one of them.", field="passed_within_days")
+        since = backend.today() - timedelta(days=passed_within_days) if passed_within_days else passed_from
         with _errors(), backend.catalog() as catalog:
             page = catalog.list_objects(ObjectQuery(
                 q=name_contains.strip() if name_contains and name_contains.strip() else None,
                 hazardous=potentially_hazardous, max_distance_ld=max_miss_distance_ld,
-                min_severity=_severity(min_alert_level), approach_from=passed_from, approach_to=passed_to,
-                watched=watched, sort=sort, limit=limit, offset=offset))
+                min_severity=_severity(min_alert_level), approach_from=since, approach_to=passed_to,
+                watched=watched, sort=SORTS[sort], limit=limit, offset=offset))
         items = [v.ObjectItem.of(r, response_format, backend.clock()) for r in page.rows]
         nxt = _next(page.total, offset, len(items))
         hint = None
         if not items:
             hint = "Nothing matched. Loosen a filter, or check the spelling of name_contains."
         elif nxt is not None and page.total > 3 * limit:
-            hint = f"{page.total} match. Narrow with a filter rather than paging, or continue with offset={nxt}."
-        return _result(v.ObjectList(total=page.total, returned=len(items), next_offset=nxt, hint=hint, items=items))
+            hint = f"{page.total} match. Narrow with a filter rather than paging through them."
+        args = _args(name_contains=name_contains, min_alert_level=min_alert_level,
+                     potentially_hazardous=potentially_hazardous, max_miss_distance_ld=max_miss_distance_ld,
+                     passed_within_days=passed_within_days, passed_from=passed_from, passed_to=passed_to,
+                     watched=watched, sort=(sort, "newest_pass"), limit=(limit, 10),
+                     response_format=(response_format, "concise"))
+        return _result(v.ObjectList(total=page.total, returned=len(items), next_offset=nxt, hint=hint,
+                                    next_steps=_more("search_objects", args, nxt), data_as_of=backend.data_as_of(),
+                                    items=items))
 
     @mcp.tool(title="Get object", annotations=READ)
     def get_object(object: ObjectRef, response_format: Format = "concise") -> Annotated[CallToolResult,
@@ -275,7 +321,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         to Earth's) and how it is watched. A name matching several objects returns the choices."""
         with _errors(), backend.catalog() as catalog:
             detail = catalog.get_object(_resolve(catalog, object))
-        return _result(v.ObjectReport.of(detail, backend.today(), response_format, backend.clock()))
+        report = v.ObjectReport.of(detail, backend.today(), response_format, backend.clock())
+        return _result(report.model_copy(update={"data_as_of": backend.data_as_of()}))
 
     @mcp.tool(title="Upcoming passes", annotations=READ)
     def list_upcoming_passes(
@@ -294,10 +341,11 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                               backend.clock())
         page = items[offset:offset + limit]
         nxt = _next(len(items), offset, len(page))
-        hint = (f"{len(items)} passes; continue with offset={nxt} or raise min_alert_level." if nxt is not None
-                else None)
+        hint = f"{len(items)} passes; raise min_alert_level to see only the notable ones." if nxt is not None else None
+        args = _args(within_days=(within_days, 30), min_alert_level=min_alert_level, limit=(limit, 10))
         return _result(v.UpcomingList(total=len(items), returned=len(page), next_offset=nxt, hint=hint,
-                                      within_days=within_days, items=page))
+                                      next_steps=_more("list_upcoming_passes", args, nxt),
+                                      within_days=within_days, data_as_of=backend.data_as_of(), items=page))
 
     @mcp.tool(title="Watchlist", annotations=READ)
     def get_watchlist(limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 25,
@@ -307,8 +355,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         with _errors(), backend.catalog() as catalog:
             page = catalog.list_watchlist(limit, offset)
         items = [v.WatchView.of(e) for e in page.entries]
-        return _result(v.WatchlistView(total=page.total, returned=len(items),
-                                       next_offset=_next(page.total, offset, len(items)), items=items))
+        nxt = _next(page.total, offset, len(items))
+        return _result(v.WatchlistView(total=page.total, returned=len(items), next_offset=nxt,
+                                       next_steps=_more("get_watchlist", _args(limit=(limit, 25)), nxt), items=items))
 
     @mcp.tool(title="Watchlist proposals", annotations=READ)
     def list_watchlist_proposals(
@@ -328,8 +377,11 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         hint = None
         if not items and status is ProposalStatus.PENDING and offset == 0:
             hint = "Nothing pending. run_watchlist_analyst looks for new candidates (if the user wants that)."
-        return _result(v.ProposalList(total=total, returned=len(items), next_offset=_next(total, offset, len(items)),
-                                      hint=hint, status=status.value, items=items))
+        nxt = _next(total, offset, len(items))
+        args = _args(status=(status.value, "pending"), limit=(limit, 10), response_format=(response_format, "concise"))
+        return _result(v.ProposalList(total=total, returned=len(items), next_offset=nxt, hint=hint,
+                                      next_steps=_more("list_watchlist_proposals", args, nxt), status=status.value,
+                                      items=items))
 
     # ------------------------------------------------------------------ prompts (slash commands in most clients)
 

@@ -20,7 +20,7 @@ from mcp.types import CallToolResult
 from planetary_defense.domain.errors import StorageError
 from planetary_defense.mcp_server.server import INSTRUCTIONS, Backend, build_server
 
-from .conftest import KF54, NEAR, TODAY, ZOOZVE
+from .conftest import BARE, FAST, KF54, NEAR, TODAY, ZOOZVE
 
 READS = ["get_situation_report", "search_objects", "get_object", "list_upcoming_passes", "get_watchlist",
          "list_watchlist_proposals"]
@@ -120,7 +120,7 @@ def test_the_situation_report_answers_whats_going_on_in_one_call(mcp):
 def test_search_by_name_and_filters_with_names_next_to_ids(mcp):
     found = ok(mcp, "search_objects", {"name_contains": "zoozve"})
     assert [(i["name"], i["neo_reference_id"]) for i in found["items"]] == [("524522 Zoozve (2002 VE68)", ZOOZVE)]
-    close = ok(mcp, "search_objects", {"max_miss_distance_ld": 1, "sort": "distance"})
+    close = ok(mcp, "search_objects", {"max_miss_distance_ld": 1, "sort": "closest"})
     assert [i["neo_reference_id"] for i in close["items"]] == [NEAR]
     assert close["items"][0]["latest_pass"]["miss_distance_ld"] == pytest.approx(0.8, abs=0.01)
 
@@ -382,9 +382,170 @@ def test_an_id_is_checked_with_one_query_not_a_second_full_load(seeded, monkeypa
     monkeypatch.setattr(psycopg.Cursor, "execute", counting)
 
     server = server_for(seeded)
+    ok(server, "get_object", {"object": ZOOZVE})  # warms the cached data_as_of (one query a minute)
+    statements.clear()
     ok(server, "get_object", {"object": ZOOZVE})
     by_id = len(statements)
     statements.clear()
     ok(server, "get_object", {"object": "Zoozve"})  # a search (2 queries) plus the detail
     by_name = len(statements)
     assert by_id == by_name - 1  # by ID: one existence check plus the detail
+
+
+# --------------------------------------------------------------------------- errors: one shape, a way forward
+
+
+def error_body(server, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The error object; the text the model reads and structuredContent are the same."""
+    result = call(server, tool, args)
+    assert result.is_error
+    body = json.loads(result.content[0].text)  # type: ignore[union-attr]
+    assert result.structured_content == body
+    return body["error"]
+
+
+@pytest.mark.parametrize(("args", "field", "message", "fix"), [
+    ({"limit": 500}, "limit", "limit must be at most 50 (got 500).", None),
+    ({"passed_from": "next week"}, "passed_from", 'must be a date like 2026-12-05 (got "next week")',
+     "passed_within_days"),
+    ({"min_alert_level": "high"}, "min_alert_level", 'can\'t be "high"', 'Use "warning".'),  # a priority word
+    ({"potentially_hazardous": "maybe"}, "potentially_hazardous", "must be true or false", None),
+])
+def test_invalid_arguments_are_one_plain_line_with_a_way_forward(args, field, message, fix):
+    err = error_body(server_for(None), "search_objects", args)
+    assert (err["code"], err["field"], err["retryable"]) == ("INVALID_ARGUMENTS", field, False)
+    assert message in err["message"] and "pydantic" not in json.dumps(err) and "type=" not in err["message"]
+    assert (fix in err["fix"]) if fix else ("fix" not in err)
+
+
+def test_a_pattern_is_explained_not_shown_as_a_regular_expression():
+    tags = error_body(server_for(None), "watch_object", {"object": "x", "priority": "low", "tags": ["Close Pass"]})
+    assert 'lowercase words joined by dashes, at most 24 characters, e.g. "close-pass"' in tags["message"]
+    assert "^[a-z0-9]" not in tags["message"]
+    proposal = error_body(server_for(None), "reject_proposal", {"proposal_id": "abc"})
+    assert "from list_watchlist_proposals" in proposal["message"]
+
+
+def test_a_wrong_choice_lists_the_choices_and_suggests_the_closest():
+    err = error_body(server_for(None), "watch_object", {"object": "x", "priority": "urgent"})
+    assert err["choices"] == ["low", "medium", "high", "critical"] and err["fix"] == 'Use "critical".'
+
+
+def test_an_unknown_tool_suggests_the_closest_one():
+    err = error_body(server_for(None), "get_objects")
+    assert err["code"] == "UNKNOWN_TOOL" and err["fix"] == 'Use "get_object".' and "search_objects" in err["choices"]
+
+
+def test_domain_errors_use_the_rest_apis_codes(mcp):
+    ok(mcp, "watch_object", {"object": NEAR, "priority": "low"})
+    again = error_body(mcp, "watch_object", {"object": NEAR, "priority": "low"})
+    assert (again["code"], again["retryable"]) == ("ALREADY_WATCHED", False) and "update proposal" in again["fix"]
+    ambiguous = error_body(mcp, "get_object", {"object": "2026"})
+    assert ambiguous["code"] == "AMBIGUOUS_OBJECT" and f"(2026 WN1) = {NEAR}" in ambiguous["choices"]
+    assert error_body(mcp, "get_object", {"object": "Apophis"})["code"] == "NOT_FOUND"
+
+
+def test_a_busy_database_is_retryable_with_a_delay():
+    @contextmanager
+    def busy():
+        raise StorageError("connection refused")
+        yield  # pragma: no cover
+
+    err = error_body(build_server(Backend(busy, today=lambda: TODAY)), "get_watchlist")
+    assert (err["code"], err["retryable"], err["retry_after_s"]) == ("STORAGE_UNAVAILABLE", True, 5)
+
+
+def test_a_bug_gets_an_incident_id_that_is_also_in_the_log(caplog):
+    @contextmanager
+    def crash():
+        raise RuntimeError("secret detail: /var/lib/postgres")
+        yield  # pragma: no cover
+
+    with caplog.at_level("ERROR"):
+        err = error_body(build_server(Backend(crash, today=lambda: TODAY)), "get_watchlist")
+    assert err["code"] == "INTERNAL_ERROR" and len(err["incident"]) == 8 and "secret" not in json.dumps(err)
+    logged = [r for r in caplog.records if err["incident"] in r.getMessage()]
+    assert logged and logged[0].exc_info is not None  # the traceback is on the server, under the incident ID
+
+
+def test_every_call_is_counted_by_tool_and_outcome(mcp, monkeypatch):
+    from planetary_defense.application import metrics
+
+    counted: list[tuple[int, dict[str, str]]] = []
+    monkeypatch.setattr(metrics.MCP_TOOL_CALLS, "add", lambda n, attrs: counted.append((n, attrs)))
+    ok(mcp, "get_watchlist")
+    error_body(mcp, "search_objects", {"limit": 500})
+    error_body(mcp, "get_objects")
+    assert [a for _, a in counted] == [{"tool": "get_watchlist", "outcome": "ok"},
+                                       {"tool": "search_objects", "outcome": "INVALID_ARGUMENTS"},
+                                       {"tool": "unknown", "outcome": "UNKNOWN_TOOL"}]
+
+
+# --------------------------------------------------------------------------- inputs in plain words
+
+
+def test_sort_takes_plain_words(mcp):
+    def order(sort: str) -> list[str]:
+        return [i["neo_reference_id"] for i in ok(mcp, "search_objects", {"sort": sort})["items"]]
+    assert order("closest")[0] == NEAR and order("farthest")[0] == BARE  # 0.8 LD and 100 LD
+    assert order("fastest")[0] == FAST and order("newest_pass")[0] == FAST  # 35 km/s, passed 2026-11-21
+    assert order("largest")[0] == KF54  # 650 m
+    err = error_body(mcp, "search_objects", {"sort": "distance"})  # the old code, as an agent might guess it
+    assert err["fix"] == 'Use "closest".' and "newest_pass" in err["choices"]
+
+
+def test_a_relative_window_instead_of_date_arithmetic(mcp):
+    recent = ok(mcp, "search_objects", {"passed_within_days": 3})  # today is 2026-11-22: 19-22 November
+    assert {i["neo_reference_id"] for i in recent["items"]} == {NEAR, FAST}
+    both = error_body(mcp, "search_objects", {"passed_within_days": 3, "passed_from": "2026-11-01"})
+    assert both["code"] == "INVALID_ARGUMENTS" and "not both" in both["message"]
+
+
+# --------------------------------------------------------------------------- outputs: next steps, totals, freshness
+
+
+def test_next_steps_are_ready_to_call_and_only_ever_reads(mcp):
+    first = ok(mcp, "search_objects", {"potentially_hazardous": False, "sort": "closest", "limit": 2})
+    step = first["next_steps"][0]
+    assert step == {"tool": "search_objects", "why": "the next page",
+                    "args": {"potentially_hazardous": False, "sort": "closest", "limit": 2, "offset": 2}}
+    second = ok(mcp, step["tool"], step["args"])  # made exactly as suggested
+    assert second["returned"] == 1 and "next_steps" not in second
+    ok(mcp, "run_watchlist_analyst", {"use_llm": False})
+    report = ok(mcp, "get_situation_report")
+    tools = {s["tool"] for s in report["next_steps"]}
+    assert "list_watchlist_proposals" in tools and tools <= set(READS)  # never a write tool
+    assert {"tool": "get_object", "args": {"object": NEAR}, "why": "the closest recent pass: (2026 WN1)"} in \
+        report["next_steps"]
+
+
+def test_cut_lists_say_how_many_there_are(mcp):
+    zoozve = ok(mcp, "get_object", {"object": ZOOZVE})
+    assert zoozve["recent_passes_total"] >= len(zoozve["recent_passes"]) and "alerts_total" in zoozve
+
+
+def test_object_answers_say_how_fresh_the_data_is(seeded):
+    from datetime import date as d
+
+    from planetary_defense.domain.models import IngestionRun, RunStatus
+    from planetary_defense.infrastructure.repository import IngestionRunRepository
+
+    IngestionRunRepository(seeded).record(IngestionRun(
+        datetime(2026, 11, 22, 6, 0, tzinfo=UTC), datetime(2026, 11, 22, 6, 5, tzinfo=UTC), d(2026, 11, 19),
+        d(2026, 11, 22), RunStatus.SUCCESS))
+    server = server_for(seeded)
+    for tool, args in (("search_objects", {}), ("get_object", {"object": ZOOZVE}), ("list_upcoming_passes", {})):
+        assert ok(server, tool, args)["data_as_of"].startswith("2026-11-22T06:05"), tool
+
+
+def test_replies_stay_within_a_size_budget(mcp):
+    """Concise defaults keep each answer small; an item's size bounds a full page (10 by default)."""
+    ok(mcp, "run_watchlist_analyst", {"use_llm": False})
+    for tool, args, budget in (("get_situation_report", {}, 3_000), ("search_objects", {}, 4_000),
+                               ("get_object", {"object": ZOOZVE}, 2_500), ("list_upcoming_passes",
+                               {"within_days": 3653}, 2_000), ("get_watchlist", {}, 2_000),
+                               ("list_watchlist_proposals", {}, 6_000)):
+        text = call(mcp, tool, args).content[0].text  # type: ignore[union-attr]
+        assert len(text) <= budget, (tool, len(text))
+    items = ok(mcp, "search_objects", {"limit": 50})["items"]
+    assert max(len(json.dumps(i, separators=(",", ":"))) for i in items) <= 360
