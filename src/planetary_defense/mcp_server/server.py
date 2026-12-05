@@ -20,6 +20,7 @@ at ``/mcp`` over Streamable HTTP (:mod:`planetary_defense.mcp_server.http`).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -27,30 +28,25 @@ from typing import Annotated, Any, Final
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field, StringConstraints
 
 from planetary_defense.api.schemas import PriorityName, SeverityName, severity_name
+from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.catalog_service import CatalogService
 from planetary_defense.application.ports import UpcomingReader
 from planetary_defense.application.upcoming import score_upcoming
 from planetary_defense.domain.anomaly_rules import Rule
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
-from planetary_defense.domain.errors import (
-    AlreadyWatched,
-    IdempotencyKeyReused,
-    InvalidTransition,
-    LlmUnavailable,
-    NeoError,
-    NotFound,
-    StorageError,
-    UnknownObject,
-)
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import ApprovalChoice, ProposalStatus
 from planetary_defense.mcp_server import views as v
 from planetary_defense.mcp_server.backend import Backend
+from planetary_defense.mcp_server.errors import AgentError, as_result, classify, from_domain
 from planetary_defense.mcp_server.views import ResponseFormat
+
+logger = logging.getLogger(__name__)
 
 NAME: Final = "astraea"
 INSTRUCTIONS: Final = """\
@@ -63,7 +59,8 @@ The watchlist is the operator's: change it (watch_object, approve_proposal, reje
 asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is approved. Data covers \
 what the pipeline has ingested (see data.last_success_at); future passes are known only for objects whose orbit \
 is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say so when it \
-matters instead of guessing.\
+matters instead of guessing. A failed call returns {"error": {code, message, fix, retryable}}: follow fix, and \
+call again unchanged only if retryable.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -93,33 +90,37 @@ def _result(view: v.View) -> CallToolResult:
 
 @contextmanager
 def _errors() -> Iterator[None]:
-    """Project errors as messages the model can act on; never the database driver's text."""
+    """Project errors as structured agent errors (errors.from_domain); never the database driver's text."""
     try:
         yield
     except ToolError:
         raise
-    except NotFound as exc:
-        raise ToolError(f"{exc} Find it with search_objects (by name) first.") from exc
-    except UnknownObject as exc:
-        raise ToolError(f"{exc} Only objects already ingested can be watched; find them with search_objects.") \
-            from exc
-    except AlreadyWatched as exc:
-        raise ToolError(f"{exc} Its settings change only through an update proposal: run run_watchlist_analyst, "
-                        "or tell the user to edit it in the dashboard.") from exc
-    except InvalidTransition as exc:
-        raise ToolError(f"{exc} Check its status with list_watchlist_proposals.") from exc
-    except IdempotencyKeyReused as exc:
-        raise ToolError(str(exc)) from exc
-    except LlmUnavailable as exc:
-        raise ToolError(f"The LLM provider is unavailable ({exc}); retry with use_llm=false for rule-based "
-                        "proposals.") from exc
-    except StorageError as exc:
-        raise ToolError("ASTRAEA's database is unavailable right now. Retry in a minute; if it persists, tell the "
-                        "user.") from exc
-    except ValueError as exc:
-        raise ToolError(f"Invalid arguments: {exc}") from exc
-    except NeoError as exc:
-        raise ToolError(f"This data is unavailable right now ({type(exc).__name__}).") from exc
+    except Exception as exc:
+        mapped = from_domain(exc)
+        if mapped is None:
+            raise
+        raise mapped from exc
+
+
+class AstraeaServer(MCPServer):
+    """The SDK's server with one error shape: every failed call becomes an ``{"error": {...}}`` result."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except MCPError:
+            raise
+        except Exception as exc:
+            body = classify(exc, name, sorted(t.name for t in await self.list_tools()))
+            if body.code == "INVALID_ARGUMENTS":
+                logger.info("MCP tool %s rejected arguments: %s", name, body.field)
+            else:
+                logger.info("MCP tool %s failed: %s", name, body.code)
+            telemetry.MCP_TOOL_CALLS.add(1, {"tool": name if body.code != "UNKNOWN_TOOL" else "unknown",
+                                             "outcome": body.code})
+            return as_result(body)
+        telemetry.MCP_TOOL_CALLS.add(1, {"tool": name, "outcome": "ok"})
+        return result
 
 
 def _resolve(catalog: CatalogService, ref: str) -> str:
@@ -132,8 +133,9 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
     page = catalog.list_objects(ObjectQuery(q=ref, sort="name", limit=6))
     rows = page.rows
     if not rows:
-        raise ToolError(f'No stored object has the ID "{ref}" or a name containing it. Try a shorter part of the '
-                        'name (e.g. the designation "2024 YR4"), or search_objects with filters.')
+        raise AgentError("NOT_FOUND", f'No stored object has the ID "{ref}" or a name containing it.',
+                         'Try a shorter part of the name (e.g. the designation "2024 YR4"), or search_objects with '
+                         "filters.", field="object")
     if len(rows) == 1:
         return rows[0].neo_reference_id
     wanted = ref.casefold()
@@ -141,10 +143,10 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
                                             r.name.split("(")[0].strip().casefold()}]
     if len(exact) == 1:
         return exact[0].neo_reference_id
-    choices = "; ".join(f"{r.name} = {r.neo_reference_id}" for r in rows[:5])
-    more = f" (and {page.total - 5} more)" if page.total > 5 else ""
-    raise ToolError(f'"{ref}" matches {page.total} objects: {choices}{more}. Call again with one '
-                    "neo_reference_id.")
+    more = f" (showing 5 of {page.total})" if page.total > 5 else ""
+    raise AgentError("AMBIGUOUS_OBJECT", f'"{ref}" matches {page.total} objects{more}.',
+                     "Call again with one of the choices' neo_reference_id (the number after the name).",
+                     field="object", choices=[f"{r.name} = {r.neo_reference_id}" for r in rows[:5]])
 
 
 def _next(total: int, offset: int, returned: int) -> int | None:
@@ -186,7 +188,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
     """The MCP server over ``backend``; without ``allow_writes`` only the read tools exist."""
     from planetary_defense.infrastructure.telemetry import _version
 
-    mcp = MCPServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
+    mcp = AstraeaServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
                     website_url="https://github.com/ksbn/neo-project")
 
     # ------------------------------------------------------------------ reads

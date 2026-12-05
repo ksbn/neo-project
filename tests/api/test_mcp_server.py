@@ -388,3 +388,92 @@ def test_an_id_is_checked_with_one_query_not_a_second_full_load(seeded, monkeypa
     ok(server, "get_object", {"object": "Zoozve"})  # a search (2 queries) plus the detail
     by_name = len(statements)
     assert by_id == by_name - 1  # by ID: one existence check plus the detail
+
+
+# --------------------------------------------------------------------------- errors: one shape, a way forward
+
+
+def error_body(server, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The error object; the text the model reads and structuredContent are the same."""
+    result = call(server, tool, args)
+    assert result.is_error
+    body = json.loads(result.content[0].text)  # type: ignore[union-attr]
+    assert result.structured_content == body
+    return body["error"]
+
+
+@pytest.mark.parametrize(("args", "field", "message", "fix"), [
+    ({"limit": 500}, "limit", "limit must be at most 50 (got 500).", None),
+    ({"passed_from": "next week"}, "passed_from", 'must be a date like 2026-12-05 (got "next week")',
+     "passed_within_days"),
+    ({"min_alert_level": "high"}, "min_alert_level", 'can\'t be "high"', 'Use "warning".'),  # a priority word
+    ({"potentially_hazardous": "maybe"}, "potentially_hazardous", "must be true or false", None),
+])
+def test_invalid_arguments_are_one_plain_line_with_a_way_forward(args, field, message, fix):
+    err = error_body(server_for(None), "search_objects", args)
+    assert (err["code"], err["field"], err["retryable"]) == ("INVALID_ARGUMENTS", field, False)
+    assert message in err["message"] and "pydantic" not in json.dumps(err) and "type=" not in err["message"]
+    assert (fix in err["fix"]) if fix else ("fix" not in err)
+
+
+def test_a_pattern_is_explained_not_shown_as_a_regular_expression():
+    tags = error_body(server_for(None), "watch_object", {"object": "x", "priority": "low", "tags": ["Close Pass"]})
+    assert 'lowercase words joined by dashes, at most 24 characters, e.g. "close-pass"' in tags["message"]
+    assert "^[a-z0-9]" not in tags["message"]
+    proposal = error_body(server_for(None), "reject_proposal", {"proposal_id": "abc"})
+    assert "from list_watchlist_proposals" in proposal["message"]
+
+
+def test_a_wrong_choice_lists_the_choices_and_suggests_the_closest():
+    err = error_body(server_for(None), "watch_object", {"object": "x", "priority": "urgent"})
+    assert err["choices"] == ["low", "medium", "high", "critical"] and err["fix"] == 'Use "critical".'
+
+
+def test_an_unknown_tool_suggests_the_closest_one():
+    err = error_body(server_for(None), "get_objects")
+    assert err["code"] == "UNKNOWN_TOOL" and err["fix"] == 'Use "get_object".' and "search_objects" in err["choices"]
+
+
+def test_domain_errors_use_the_rest_apis_codes(mcp):
+    ok(mcp, "watch_object", {"object": NEAR, "priority": "low"})
+    again = error_body(mcp, "watch_object", {"object": NEAR, "priority": "low"})
+    assert (again["code"], again["retryable"]) == ("ALREADY_WATCHED", False) and "update proposal" in again["fix"]
+    ambiguous = error_body(mcp, "get_object", {"object": "2026"})
+    assert ambiguous["code"] == "AMBIGUOUS_OBJECT" and f"(2026 WN1) = {NEAR}" in ambiguous["choices"]
+    assert error_body(mcp, "get_object", {"object": "Apophis"})["code"] == "NOT_FOUND"
+
+
+def test_a_busy_database_is_retryable_with_a_delay():
+    @contextmanager
+    def busy():
+        raise StorageError("connection refused")
+        yield  # pragma: no cover
+
+    err = error_body(build_server(Backend(busy, today=lambda: TODAY)), "get_watchlist")
+    assert (err["code"], err["retryable"], err["retry_after_s"]) == ("STORAGE_UNAVAILABLE", True, 5)
+
+
+def test_a_bug_gets_an_incident_id_that_is_also_in_the_log(caplog):
+    @contextmanager
+    def crash():
+        raise RuntimeError("secret detail: /var/lib/postgres")
+        yield  # pragma: no cover
+
+    with caplog.at_level("ERROR"):
+        err = error_body(build_server(Backend(crash, today=lambda: TODAY)), "get_watchlist")
+    assert err["code"] == "INTERNAL_ERROR" and len(err["incident"]) == 8 and "secret" not in json.dumps(err)
+    logged = [r for r in caplog.records if err["incident"] in r.getMessage()]
+    assert logged and logged[0].exc_info is not None  # the traceback is on the server, under the incident ID
+
+
+def test_every_call_is_counted_by_tool_and_outcome(mcp, monkeypatch):
+    from planetary_defense.application import metrics
+
+    counted: list[tuple[int, dict[str, str]]] = []
+    monkeypatch.setattr(metrics.MCP_TOOL_CALLS, "add", lambda n, attrs: counted.append((n, attrs)))
+    ok(mcp, "get_watchlist")
+    error_body(mcp, "search_objects", {"limit": 500})
+    error_body(mcp, "get_objects")
+    assert [a for _, a in counted] == [{"tool": "get_watchlist", "outcome": "ok"},
+                                       {"tool": "search_objects", "outcome": "INVALID_ARGUMENTS"},
+                                       {"tool": "unknown", "outcome": "UNKNOWN_TOOL"}]
