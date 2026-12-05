@@ -20,7 +20,7 @@ from planetary_defense.api.schemas import PriorityName, SeverityName, severity_n
 from planetary_defense.domain.catalog import ObjectDetail, ObjectRow, WatchlistEntry
 from planetary_defense.domain.models import AnomalyAlert, ApproachSummary
 from planetary_defense.domain.proposals import WatchlistProposal
-from planetary_defense.domain.units import au_to_ld, km_to_ld
+from planetary_defense.domain.units import au_to_ld, km_to_ld, pass_when
 
 ResponseFormat = Literal["concise", "detailed"]
 
@@ -41,14 +41,16 @@ class Pass(View):
     """One Earth (or other body) close approach."""
 
     date: date
+    when: str | None = None  # "about 21 hours ago", "in about 310 days" (pass days assume 12:00 UTC)
     miss_distance_ld: float
     miss_distance_km: float
     relative_velocity_km_s: float
     orbiting_body: str | None = None  # only when it isn't Earth
 
     @classmethod
-    def of(cls, a: ApproachSummary) -> Pass:
-        return cls(date=a.close_approach_date, miss_distance_ld=round(km_to_ld(a.miss_distance_km), 3),
+    def of(cls, a: ApproachSummary, now: datetime | None = None) -> Pass:
+        return cls(date=a.close_approach_date, when=pass_when(a.close_approach_date, now) if now else None,
+                   miss_distance_ld=round(km_to_ld(a.miss_distance_km), 3),
                    miss_distance_km=round(a.miss_distance_km),
                    relative_velocity_km_s=round(a.relative_velocity_km_s, 2),
                    orbiting_body=None if a.orbiting_body == "Earth" else a.orbiting_body)
@@ -82,11 +84,11 @@ class ObjectItem(View):
     diameter_min_m: float | None = None
 
     @classmethod
-    def of(cls, r: ObjectRow, fmt: ResponseFormat) -> ObjectItem:
+    def of(cls, r: ObjectRow, fmt: ResponseFormat, now: datetime | None = None) -> ObjectItem:
         detailed = fmt == "detailed"
         return cls(neo_reference_id=r.neo_reference_id, name=r.name, potentially_hazardous=r.is_potentially_hazardous,
                    diameter_max_m=_km_m(r.estimated_diameter_max_km),
-                   latest_pass=Pass.of(r.latest_approach) if r.latest_approach else None,
+                   latest_pass=Pass.of(r.latest_approach, now) if r.latest_approach else None,
                    alert_level=severity_name(r.alert_level) if r.alert_level is not None else None,
                    watched=r.watched,
                    sentry_object=r.is_sentry_object if detailed else None,
@@ -154,7 +156,7 @@ class ObjectReport(View):
     hint: str | None = None
 
     @classmethod
-    def of(cls, d: ObjectDetail, today: date, fmt: ResponseFormat) -> ObjectReport:
+    def of(cls, d: ObjectDetail, today: date, fmt: ResponseFormat, now: datetime | None = None) -> ObjectReport:
         detailed = fmt == "detailed"
         o = d.orbit
         orbit = OrbitView(cached=o is not None)
@@ -174,9 +176,10 @@ class ObjectReport(View):
         hint = None
         if o is None:
             hint = "No orbit is cached for this object, so its future passes are unknown here."
-        return cls(object=ObjectItem.of(d.row, fmt), next_predicted_pass=Pass.of(upcoming) if upcoming else None,
+        return cls(object=ObjectItem.of(d.row, fmt, now),
+                   next_predicted_pass=Pass.of(upcoming, now) if upcoming else None,
                    orbit=orbit, alerts=[AlertView.of(a) for a in alerts], alerts_total=len(d.alerts),
-                   recent_passes=[Pass.of(a) for a in history],
+                   recent_passes=[Pass.of(a, now) for a in history],
                    watch=WatchView.of(d.watch) if d.watch else None,
                    nasa_jpl_url=d.nasa_jpl_url if detailed else None, hint=hint)
 
@@ -211,6 +214,7 @@ class ProposalItem(View):
     current_priority: PriorityName | None = None  # updates only: how it is watched now
     current_alert_threshold_ld: float | None = None
     pass_date: date
+    pass_when: str | None = None
     pass_kind: Literal["recorded", "predicted"]
     miss_distance_ld: float
     alert_level: SeverityName | None = None
@@ -223,7 +227,7 @@ class ProposalItem(View):
     decided_at: datetime | None = None
 
     @classmethod
-    def of(cls, p: WatchlistProposal, fmt: ResponseFormat) -> ProposalItem:
+    def of(cls, p: WatchlistProposal, fmt: ResponseFormat, now: datetime | None = None) -> ProposalItem:
         m = p.metrics
         detailed = fmt == "detailed"
         return cls(proposal_id=p.id, neo_reference_id=p.neo_reference_id, name=p.name, kind=p.kind,
@@ -231,7 +235,9 @@ class ProposalItem(View):
                    suggested_alert_threshold_ld=p.suggested_alert_threshold_ld,
                    current_priority=p.current.priority if p.current else None,
                    current_alert_threshold_ld=p.current.alert_threshold_ld if p.current else None,
-                   pass_date=m["approach_date"], pass_kind=m["approach_kind"],
+                   pass_date=m["approach_date"],
+                   pass_when=pass_when(date.fromisoformat(m["approach_date"]), now) if now else None,
+                   pass_kind=m["approach_kind"],
                    miss_distance_ld=round(float(m["miss_distance_ld"]), 3), alert_level=m.get("alert_level"),
                    triggers=list(m.get("triggers", [])), decided_by=p.source, model=p.model,
                    created_at=p.created_at.astimezone(UTC),

@@ -61,3 +61,18 @@ def test_date_windows_split_long_ranges():
 def test_date_windows_reject_bad_input(start, end, days):
     with pytest.raises(ValueError):
         list(date_windows(start, end, days))
+
+
+@pytest.mark.parametrize(("day", "expected"), [
+    ("2026-12-05", "in about 3 hours"),      # today at the assumed 12:00 UTC; now is 09:00 UTC
+    ("2026-12-04", "about 21 hours ago"),     # "yesterday" was ambiguous; hours say how long
+    ("2026-12-03", "about 45 hours ago"),
+    ("2026-12-02", "about 3 days ago"),
+    ("2027-10-11", "in about 310 days"),
+])
+def test_pass_when_in_hours_then_days(day, expected):
+    from datetime import UTC, date, datetime
+
+    from planetary_defense.domain.units import pass_when
+
+    assert pass_when(date.fromisoformat(day), datetime(2026, 12, 5, 9, 0, tzinfo=UTC)) == expected

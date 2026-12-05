@@ -348,7 +348,7 @@ def create_app(
         except ValidationError as exc:
             raise classify(exc.errors(), body=True) from exc
         out = svc.analyze(today(), max_proposals=payload.max_proposals, horizon_days=payload.horizon_days,
-                          use_llm=payload.use_llm)
+                          use_llm=payload.use_llm, now=clock())
         result = AnalysisResultOut(
             candidates=out.candidates, created=out.created, updated=out.updated, unchanged=out.unchanged,
             source=out.source, provider=out.provider, model=out.model,
@@ -471,7 +471,7 @@ def main() -> None:  # pragma: no cover - starts a server
 
     from planetary_defense.config import Settings
     from planetary_defense.domain.errors import ConfigError, UpstreamError
-    from planetary_defense.infrastructure.db import connect
+    from planetary_defense.infrastructure.db import open_pool, pooled
     from planetary_defense.infrastructure.error_boundary import CircuitBreaker, GuardedOrbitSource
     from planetary_defense.infrastructure.nasa_client import INTERACTIVE, NeoWsClient
 
@@ -490,10 +490,13 @@ def main() -> None:  # pragma: no cover - starts a server
     except ConfigError as exc:
         raise SystemExit(f"Configuration error: {exc}") from None
 
-    @contextmanager
-    def open_connection() -> Iterator[psycopg.Connection]:
-        with connect(settings.db(), connect_timeout=3, application_name="neo-api") as conn:
-            yield conn
+    import atexit
+
+    pool = open_pool(settings.db(), application_name="neo-api", connect_timeout=3)
+    atexit.register(pool.close)
+
+    def open_connection() -> AbstractContextManager[psycopg.Connection]:
+        return pooled(pool)  # reuses connections within a burst of requests; none kept when idle
 
     logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
     open_orbit_source: OrbitSourceFactory | None = None

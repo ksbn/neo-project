@@ -20,13 +20,11 @@ at ``/mcp`` over Streamable HTTP (:mod:`planetary_defense.mcp_server.http`).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Final
 
-import psycopg
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -34,10 +32,9 @@ from pydantic import Field, StringConstraints
 
 from planetary_defense.api.schemas import PriorityName, SeverityName, severity_name
 from planetary_defense.application.catalog_service import CatalogService
-from planetary_defense.application.ports import ChatClient
+from planetary_defense.application.ports import UpcomingReader
 from planetary_defense.application.upcoming import score_upcoming
-from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
-from planetary_defense.domain.anomaly_rules import AlertThresholds, Rule, default_rules
+from planetary_defense.domain.anomaly_rules import Rule
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
 from planetary_defense.domain.errors import (
     AlreadyWatched,
@@ -50,11 +47,10 @@ from planetary_defense.domain.errors import (
     UnknownObject,
 )
 from planetary_defense.domain.models import Severity
-from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria, ProposalStatus
+from planetary_defense.domain.proposals import ApprovalChoice, ProposalStatus
 from planetary_defense.mcp_server import views as v
+from planetary_defense.mcp_server.backend import Backend
 from planetary_defense.mcp_server.views import ResponseFormat
-
-ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 NAME: Final = "astraea"
 INSTRUCTIONS: Final = """\
@@ -66,7 +62,8 @@ NASA reference ID.
 The watchlist is the operator's: change it (watch_object, approve_proposal, reject_proposal) only when the user \
 asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is approved. Data covers \
 what the pipeline has ingested (see data.last_success_at); future passes are known only for objects whose orbit \
-is cached. Say so when it matters instead of guessing.\
+is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say so when it \
+matters instead of guessing.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -83,49 +80,6 @@ ProposalId = Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F-]{36}$"),
 ObjectRef = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
                       Field(description='A name or part of one ("Apophis", "2024 YR4") or a NASA reference ID '
                                         '("2099942").')]
-
-
-@dataclass(frozen=True)
-class Backend:
-    """What the tools read and write, opened per call (one database connection each)."""
-
-    open_connection: ConnectionFactory
-    today: Callable[[], date] = date.today
-    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
-    thresholds: AlertThresholds | None = None
-    llm: ChatClient | None = None
-    llm_missing_reason: str = "no LLM provider is configured"
-
-    @property
-    def rules(self) -> tuple[Rule, ...]:
-        return tuple(default_rules(self.thresholds))
-
-    @contextmanager
-    def open(self) -> Iterator[_Session]:
-        from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
-        from planetary_defense.infrastructure.proposal_repository import ProposalRepository
-        from planetary_defense.infrastructure.repository import (
-            AsteroidRepository,
-            IngestionRunRepository,
-            OrbitRepository,
-        )
-
-        with self.open_connection() as conn:
-            objects, orbits = ObjectRepository(conn), OrbitRepository(conn)
-            catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn))
-            criteria = ProposalCriteria.from_thresholds(self.thresholds or AlertThresholds())
-            analyst = WatchlistAnalyst(objects, orbits, ProposalRepository(conn), self.rules, criteria,
-                                       inspect=catalog.get_object, chat=self.llm,
-                                       chat_missing_reason=self.llm_missing_reason)
-            yield _Session(catalog, analyst, IngestionRunRepository(conn), orbits)
-
-
-@dataclass(frozen=True)
-class _Session:
-    catalog: CatalogService
-    analyst: WatchlistAnalyst
-    runs: Any  # RunReader
-    upcoming: Any  # UpcomingReader
 
 
 # --------------------------------------------------------------------------- helpers
@@ -173,12 +127,8 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
 
     A number is an ID if an object has it, else part of a name (designations contain years: "2026").
     """
-    if ref.isdigit():
-        try:
-            catalog.get_object(ref)
-            return ref
-        except NotFound:
-            pass
+    if ref.isdigit() and catalog.exists(ref):
+        return ref
     page = catalog.list_objects(ObjectQuery(q=ref, sort="name", limit=6))
     rows = page.rows
     if not rows:
@@ -201,9 +151,9 @@ def _next(total: int, offset: int, returned: int) -> int | None:
     return offset + returned if offset + returned < total else None
 
 
-def _upcoming(session: _Session, rules: tuple[Rule, ...], today: date, within_days: int,
-              min_severity: Severity | None) -> list[v.UpcomingItem]:
-    passes = session.upcoming.upcoming_approaches(today, today + timedelta(days=within_days), 2000)
+def _upcoming(reader: UpcomingReader, rules: tuple[Rule, ...], today: date, within_days: int,
+              min_severity: Severity | None, now: datetime) -> list[v.UpcomingItem]:
+    passes = reader.upcoming_approaches(today, today + timedelta(days=within_days), 2000)
     worst: dict[tuple[str, date], Any] = {}
     for alert in score_upcoming(passes, rules):
         if alert.close_approach_date is None:
@@ -219,7 +169,8 @@ def _upcoming(session: _Session, rules: tuple[Rule, ...], today: date, within_da
         items.append(v.UpcomingItem(
             neo_reference_id=p.neo_reference_id, name=p.name, potentially_hazardous=p.is_potentially_hazardous,
             diameter_max_m=round(p.estimated_diameter_max_km * 1000, 1) if p.estimated_diameter_max_km else None,
-            days_from_today=(p.approach.close_approach_date - today).days, predicted_pass=v.Pass.of(p.approach),
+            days_from_today=(p.approach.close_approach_date - today).days,
+            predicted_pass=v.Pass.of(p.approach, now),
             predicted_alert=v.AlertView.of(alert) if alert is not None else None))
     return items
 
@@ -245,14 +196,14 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Start here. The state of near-Earth objects and of the operator's work in one call: how fresh the data
         is, totals, objects per alert level, the closest recent pass, alerted passes predicted in the next 30
         days, and pending Watchlist Analyst proposals. Use the other tools to dig into what it shows."""
-        today = backend.today()
-        with _errors(), backend.open() as s:
-            summary = s.catalog.summary(today)
-            status = s.runs.pipeline_status()
-            pending, pending_total = s.analyst.proposals(ProposalStatus.PENDING, 3, 0)
-            ahead = _upcoming(s, backend.rules, today, 30, Severity.WATCH)
+        today, now = backend.today(), backend.clock()
+        with _errors(), backend.overview() as o:
+            summary = o.catalog.summary(today)
+            status = o.runs.pipeline_status()
+            pending, pending_total = o.proposals.proposals(ProposalStatus.PENDING, 3, 0)
+            ahead = _upcoming(o.upcoming, backend.rules, today, 30, Severity.WATCH, now)
         last_ok, run = status.last_success_at, status.last_run
-        hours = round((backend.clock() - last_ok).total_seconds() / 3600, 1) if last_ok else None
+        hours = round((now - last_ok).total_seconds() / 3600, 1) if last_ok else None
         hints = []
         if hours is None or hours > 36:
             hints.append("The data may be stale: the pipeline has not succeeded in the last 36 hours.")
@@ -272,7 +223,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             watched=summary.watched_objects,
             objects_by_alert_level={severity_name(k): n for k, n in sorted(summary.alert_counts.items())},
             closest_latest_pass=v.Closest(neo_reference_id=closest[0], name=closest[1],
-                                          latest_pass=v.Pass.of(closest[2])) if closest else None,
+                                          latest_pass=v.Pass.of(closest[2], now)) if closest else None,
             alerted_passes_next_30_days=ahead[:5], pending_proposals=pending_total,
             pending_preview=[v.PendingBrief(proposal_id=p.id, name=p.name, kind=p.kind,
                                             suggested_priority=p.suggested_priority) for p in pending],
@@ -301,13 +252,13 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Find stored near-Earth objects by name and filters (combined with AND). Each result has its latest
         recorded pass, the worst alert raised for it, and whether it is watched. Prefer filters to paging through
         everything; for one object's full picture use get_object."""
-        with _errors(), backend.open() as s:
-            page = s.catalog.list_objects(ObjectQuery(
+        with _errors(), backend.catalog() as catalog:
+            page = catalog.list_objects(ObjectQuery(
                 q=name_contains.strip() if name_contains and name_contains.strip() else None,
                 hazardous=potentially_hazardous, max_distance_ld=max_miss_distance_ld,
                 min_severity=_severity(min_alert_level), approach_from=passed_from, approach_to=passed_to,
                 watched=watched, sort=sort, limit=limit, offset=offset))
-        items = [v.ObjectItem.of(r, response_format) for r in page.rows]
+        items = [v.ObjectItem.of(r, response_format, backend.clock()) for r in page.rows]
         nxt = _next(page.total, offset, len(items))
         hint = None
         if not items:
@@ -322,10 +273,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Everything about one object, by name or NASA reference ID: size and hazard class, its latest and recent
         recorded passes, the next pass NASA/JPL predicts, its alerts, its orbit (MOID = how close its orbit comes
         to Earth's) and how it is watched. A name matching several objects returns the choices."""
-        with _errors(), backend.open() as s:
-            ref = _resolve(s.catalog, object)
-            detail = s.catalog.get_object(ref)
-        return _result(v.ObjectReport.of(detail, backend.today(), response_format))
+        with _errors(), backend.catalog() as catalog:
+            detail = catalog.get_object(_resolve(catalog, object))
+        return _result(v.ObjectReport.of(detail, backend.today(), response_format, backend.clock()))
 
     @mcp.tool(title="Upcoming passes", annotations=READ)
     def list_upcoming_passes(
@@ -339,8 +289,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         recorded passes, so a close or hazardous pass is flagged in advance. Covers only objects whose orbit is
         cached (orbits are cached when an object is inspected or its trajectory drawn)."""
         today = backend.today()
-        with _errors(), backend.open() as s:
-            items = _upcoming(s, backend.rules, today, within_days, _severity(min_alert_level))
+        with _errors(), backend.upcoming() as reader:
+            items = _upcoming(reader, backend.rules, today, within_days, _severity(min_alert_level),
+                              backend.clock())
         page = items[offset:offset + limit]
         nxt = _next(len(items), offset, len(page))
         hint = (f"{len(items)} passes; continue with offset={nxt} or raise min_alert_level." if nxt is not None
@@ -353,8 +304,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                       offset: Offset = 0) -> Annotated[CallToolResult, v.WatchlistView]:
         """The objects the operator watches, newest first: priority, alert threshold (LD), note, tags, and whether
         it came from an approved proposal. For an object's current state use get_object."""
-        with _errors(), backend.open() as s:
-            page = s.catalog.list_watchlist(limit, offset)
+        with _errors(), backend.catalog() as catalog:
+            page = catalog.list_watchlist(limit, offset)
         items = [v.WatchView.of(e) for e in page.entries]
         return _result(v.WatchlistView(total=page.total, returned=len(items),
                                        next_offset=_next(page.total, offset, len(items)), items=items))
@@ -371,9 +322,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """The Watchlist Analyst's proposals, newest first: watch a new object ("watch") or change how a watched
         one is watched ("update"), with the reason, the pass behind it, and who decided (agent or rules).
         "detailed" adds the agent's evidence."""
-        with _errors(), backend.open() as s:
-            found, total = s.analyst.proposals(status, limit, offset)
-        items = [v.ProposalItem.of(p, response_format) for p in found]
+        with _errors(), backend.proposals() as store:
+            found, total = store.proposals(status, limit, offset)
+        items = [v.ProposalItem.of(p, response_format, backend.clock()) for p in found]
         hint = None
         if not items and status is ProposalStatus.PENDING and offset == 0:
             hint = "Nothing pending. run_watchlist_analyst looks for new candidates (if the user wants that)."
@@ -413,9 +364,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
     ) -> Annotated[CallToolResult, v.WriteResult]:
         """Add a stored object to the operator's watchlist. Only when the user asks to watch it. An object already
         watched is an error (its settings change through an update proposal)."""
-        with _errors(), backend.open() as s:
-            ref = _resolve(s.catalog, object)
-            result = s.catalog.watch(WatchRequest(ref, Priority(priority), alert_threshold_ld, note,
+        with _errors(), backend.catalog() as catalog:
+            ref = _resolve(catalog, object)
+            result = catalog.watch(WatchRequest(ref, Priority(priority), alert_threshold_ld, note,
                                                   tuple(tags or ())))
         return _result(v.WriteResult(outcome="watched", entry=v.WatchView.of(result.entry)))
 
@@ -434,9 +385,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         operator: "watch" for new objects, "update" for watched objects whose newest pass is more urgent. It never
         changes the watchlist itself. Passes already proposed are not proposed again, so re-running is safe. Can
         take up to a minute when the LLM investigates."""
-        with _errors(), backend.open() as s:
-            out = s.analyst.analyze(backend.today(), max_proposals=max_proposals, horizon_days=horizon_days,
-                                    use_llm=use_llm)
+        with _errors(), backend.analyst() as analyst:
+            out = analyst.analyze(backend.today(), now=backend.clock(), max_proposals=max_proposals,
+                                  horizon_days=horizon_days, use_llm=use_llm)
         hint = ("Show the user the proposals; approve or reject only on their word." if out.proposals
                 else "No new proposals: every candidate pass was already decided.")
         return _result(v.AnalysisView(
@@ -444,7 +395,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             decided_by=out.source, model=out.model, fallback_reason=out.fallback_reason if out.fallback_used else None,
             skipped=[v.SkippedItem(neo_reference_id=x.neo_reference_id, name=x.name, reason=x.reason)
                      for x in out.skipped],
-            proposals=[v.ProposalItem.of(p, "concise") for p in out.proposals], hint=hint))
+            proposals=[v.ProposalItem.of(p, "concise", backend.clock()) for p in out.proposals], hint=hint))
 
     @mcp.tool(title="Approve a proposal",
               annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True,
@@ -460,8 +411,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Approve a pending (or dismissed) proposal: a "watch" proposal adds the object to the watchlist, an
         "update" proposal overwrites how the watched object is watched. Only on the user's explicit decision.
         Approving twice is safe."""
-        with _errors(), backend.open() as s:
-            out = s.analyst.approve(proposal_id.lower(), ApprovalChoice(priority, alert_threshold_ld, note,
+        with _errors(), backend.analyst() as analyst:
+            out = analyst.approve(proposal_id.lower(), ApprovalChoice(priority, alert_threshold_ld, note,
                                                                         tuple(tags or ())))
         return _result(v.WriteResult(outcome="watched" if out.created else "watchlist entry updated or already set",
                                      entry=v.WatchView.of(out.entry)))
@@ -472,8 +423,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
     def reject_proposal(proposal_id: ProposalId) -> Annotated[CallToolResult, v.WriteResult]:
         """Reject a pending or dismissed proposal; the watchlist is not changed and the same pass is not proposed
         again. Only on the user's explicit decision."""
-        with _errors(), backend.open() as s:
-            rejected = s.analyst.reject(proposal_id.lower())
-        return _result(v.WriteResult(outcome="rejected", proposal=v.ProposalItem.of(rejected, "concise")))
+        with _errors(), backend.analyst() as analyst:
+            rejected = analyst.reject(proposal_id.lower())
+        return _result(v.WriteResult(outcome="rejected",
+                                     proposal=v.ProposalItem.of(rejected, "concise", backend.clock())))
 
     return mcp

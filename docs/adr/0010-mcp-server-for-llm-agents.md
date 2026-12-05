@@ -71,3 +71,20 @@ Protocol (MCP) is how these agents discover and call tools; it is "an API for ag
   read-only, the login), and over a real stdio subprocess.
 * Next, as Anthropic recommends: evaluate the tools with real tasks (does an agent find the right object, read the
   freshness, avoid writes it wasn't asked for?) and refine the descriptions from the transcripts.
+
+## Update 2026-12-05: efficiency
+
+Measured on the local database, per tool call:
+
+* **The backend is divided by need** (`mcp_server/backend.py`): `catalog()`, `upcoming()`, `proposals()`,
+  `analyst()` and `overview()`, each opening one connection and building only what its tools use. A search no
+  longer builds the Watchlist Analyst and its LLM wiring; a test pins which entry point each tool opens.
+* **An ID is checked with one query.** `get_object` by ID loaded the object twice (12 queries, about 450 ms); now
+  7 queries, 50-85 ms.
+* **A small connection pool** (`psycopg_pool`, at most 4) for `neo-api` and `neo-mcp`: connecting dropped from
+  20-270 ms to 2-4 ms per call. It keeps nothing when idle (minimum 0, closed after 60 s unused) so Neon's compute
+  can still suspend, and checks each connection before use.
+* **Pass times in hours.** NeoWs gives days only; `when` ("about 21 hours ago", "in about 310 days") places a pass
+  at 12:00 UTC, and the instructions state the 12-hour uncertainty. The Watchlist Analyst's briefing uses the same,
+  and now gives the model named fields (diameter, orbit, passes with `when`, alerts with their messages) instead of
+  packed strings and positional arrays: about 2,500 tokens for 8 candidates, up from 1,600.

@@ -135,9 +135,14 @@ def test_the_briefing_and_tools_carry_real_catalog_data(seeded):
     brief = briefing(chat.requests[0])
     assert [c["neo_reference_id"] for c in brief["candidates"]] == [NEAR, ZOOZVE, KF54]
     zoozve = brief["candidates"][1]
-    assert zoozve["object"]["hazardous"] is True and zoozve["object"]["moid_ld"] is not None
-    assert zoozve["object"]["recent_passes_date_ld_kms"][0] == ["2026-11-02", 15.65, 8.7]
-    assert zoozve["predicted"] == {"years": 10, "count": 1, "passes_date_ld": [["2034-10-31", 16.8]]}
+    obj = zoozve["object"]
+    assert obj["potentially_hazardous"] is True and obj["orbit"] == {"class": "ATE", "moid_ld": 9.92}
+    assert obj["diameter_m"] == {"min": 225, "max": 450}
+    assert obj["recent_passes"][0] == {"date": "2026-11-02", "when": "about 20 days ago", "miss_ld": 15.65,
+                                       "velocity_km_s": 8.7}
+    assert obj["alerts"] and {"rule", "severity", "message", "date"} <= set(obj["alerts"][0])
+    soon = {"date": "2034-10-31", "when": "in about 2900 days", "miss_ld": 16.8}
+    assert zoozve["predicted"] == {"years": 10, "count": 1, "closest": soon, "passes": [soon]}
     assert zoozve["pass"]["triggers"] == ["hazardous_close_pass"]
     trace = by_ref(body)[ZOOZVE]["trace"]
     assert trace[1]["result"].startswith("225-450 m, PHA") and "MOID" in trace[1]["result"]

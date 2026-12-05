@@ -20,7 +20,7 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Final
 
 from planetary_defense.application import metrics as telemetry
@@ -139,14 +139,15 @@ class WatchlistAnalyst:
 
     # ------------------------------------------------------------------ analysis
 
-    def analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365,
+    def analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365, now: datetime | None = None,
                 use_llm: bool = True) -> AnalysisOutcome:
         """One analysis run, traced and measured (ADR 0009); the work is in :meth:`_analyze`."""
         with telemetry.tracer.start_as_current_span("watchlist_analyst.analyze") as span:
             span.set_attributes({"astraea.max_proposals": max_proposals, "astraea.horizon_days": horizon_days,
                                  "astraea.use_llm": use_llm})
             started = time.perf_counter()
-            out = self._analyze(today, max_proposals=max_proposals, horizon_days=horizon_days, use_llm=use_llm)
+            out = self._analyze(today, max_proposals=max_proposals, horizon_days=horizon_days, use_llm=use_llm,
+                                now=now)
             run = {"source": out.source, "fallback": out.fallback_used}
             telemetry.ANALYSIS_RUNS.add(1, run)
             telemetry.ANALYSIS_DURATION.record(time.perf_counter() - started, run)
@@ -164,7 +165,7 @@ class WatchlistAnalyst:
                 span.add_event("rules stepped in", {"reason": out.fallback_reason})
             return out
 
-    def _analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365,
+    def _analyze(self, today: date, *, max_proposals: int = 10, horizon_days: int = 365, now: datetime | None = None,
                 use_llm: bool = True) -> AnalysisOutcome:
         candidates = self.candidates(today, horizon_days)
         known = {kind: self._store.proposed_passes([c.neo_reference_id for c in candidates if c.kind == kind], kind)
@@ -180,7 +181,8 @@ class WatchlistAnalyst:
                 new.append(cand)
         chosen = sorted(new + refresh, key=lambda c: c.rank)[:max_proposals]
 
-        agent = self._investigate(chosen, today) if chosen and use_llm and self._chat and self._inspect else None
+        agent = (self._investigate(chosen, today, now) if chosen and use_llm and self._chat and self._inspect
+                 else None)
         reasons: dict[str, Reason] = {}
         for cand in chosen:
             decision = agent.decisions.get(cand.neo_reference_id) if agent else None
@@ -231,9 +233,9 @@ class WatchlistAnalyst:
             self._chat.model if source == "agent" and self._chat else None,
             fallback is not None, fallback, agent.turns if agent else 0, skipped, written)
 
-    def _investigate(self, chosen: list[Candidate], today: date) -> AgentOutcome:
+    def _investigate(self, chosen: list[Candidate], today: date, now: datetime | None) -> AgentOutcome:
         assert self._chat is not None and self._inspect is not None
-        return Investigator(self._chat, self._inspect, self._past_decisions, today).run(chosen)
+        return Investigator(self._chat, self._inspect, self._past_decisions, today, now=now).run(chosen)
 
     def _past_decisions(self, limit: int) -> list[WatchlistProposal]:
         approved, _ = self._store.proposals(ProposalStatus.APPROVED, limit, 0)

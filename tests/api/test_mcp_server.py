@@ -147,6 +147,8 @@ def test_get_object_by_name_or_id(mcp):
     assert by_name == by_id
     assert by_name["object"]["name"] == "524522 Zoozve (2002 VE68)"
     assert by_name["next_predicted_pass"]["date"] == "2034-10-31"  # from the cached orbit
+    assert by_name["object"]["latest_pass"]["when"] == "about 20 days ago"  # NOW is 2026-11-22 09:00 UTC
+    assert by_name["next_predicted_pass"]["when"] == "in about 2900 days"
     assert by_name["orbit"]["orbit_class"] == "ATE" and by_name["orbit"]["moid_ld"] == pytest.approx(9.93, abs=0.01)
     assert "semi_major_axis_au" not in by_name["orbit"]
     detailed = ok(mcp, "get_object", {"object": ZOOZVE, "response_format": "detailed"})
@@ -341,3 +343,48 @@ def test_neo_mcp_speaks_mcp_on_stdout_and_logs_only_to_stderr(tmp_path):
         async with Client(params) as client:
             return [t.name for t in (await client.list_tools()).tools]
     assert anyio.run(go) == READS
+
+
+# --------------------------------------------------------------------------- the backend, divided by need
+
+
+def test_each_tool_opens_only_what_it_needs(seeded, monkeypatch):
+    """One connection per call, and the narrowest entry point: a search never builds the analyst."""
+    opened: list[str] = []
+    for name in ("catalog", "upcoming", "proposals", "analyst", "overview"):
+        original = getattr(Backend, name)
+
+        def recorded(self, _name=name, _original=original):
+            opened.append(_name)
+            return _original(self)
+        monkeypatch.setattr(Backend, name, recorded)
+
+    server = server_for(seeded)
+    calls = [("get_situation_report", {}, "overview"), ("search_objects", {}, "catalog"),
+             ("get_object", {"object": "Zoozve"}, "catalog"), ("get_watchlist", {}, "catalog"),
+             ("list_upcoming_passes", {}, "upcoming"), ("list_watchlist_proposals", {}, "proposals"),
+             ("run_watchlist_analyst", {"use_llm": False}, "analyst"),
+             ("watch_object", {"object": ZOOZVE, "priority": "low"}, "catalog")]
+    for tool, args, expected in calls:
+        opened.clear()
+        ok(server, tool, args)
+        assert opened == [expected], tool
+
+
+def test_an_id_is_checked_with_one_query_not_a_second_full_load(seeded, monkeypatch):
+    """get_object by ID used to load the object twice (12 queries); now the ID check is a single query."""
+    statements: list[str] = []
+    original = psycopg.Cursor.execute
+
+    def counting(self, query, *args, **kw):
+        statements.append(str(query))
+        return original(self, query, *args, **kw)
+    monkeypatch.setattr(psycopg.Cursor, "execute", counting)
+
+    server = server_for(seeded)
+    ok(server, "get_object", {"object": ZOOZVE})
+    by_id = len(statements)
+    statements.clear()
+    ok(server, "get_object", {"object": "Zoozve"})  # a search (2 queries) plus the detail
+    by_name = len(statements)
+    assert by_id == by_name - 1  # by ID: one existence check plus the detail

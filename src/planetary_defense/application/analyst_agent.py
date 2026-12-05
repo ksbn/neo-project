@@ -23,7 +23,7 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -32,6 +32,7 @@ from planetary_defense.application import metrics as telemetry
 from planetary_defense.application.ports import ChatClient, ToolCall
 from planetary_defense.domain.catalog import ObjectDetail
 from planetary_defense.domain.errors import LlmUnavailable, NeoError
+from planetary_defense.domain.models import ApproachSummary
 from planetary_defense.domain.proposals import (
     PRIORITY_ORDER,
     AgentStep,
@@ -39,7 +40,7 @@ from planetary_defense.domain.proposals import (
     PriorityName,
     WatchlistProposal,
 )
-from planetary_defense.domain.units import au_to_ld, km_to_ld
+from planetary_defense.domain.units import ASSUMED_PASS_TIME, PASS_TIME_NOTE, au_to_ld, km_to_ld, pass_when
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +198,11 @@ class Investigator:
 
     def __init__(self, chat: ChatClient, inspect: Callable[[str], ObjectDetail],
                  decisions: Callable[[int], list[WatchlistProposal]], today: date, *,
+                 now: datetime | None = None,
                  max_turns: int = MAX_TURNS, max_tool_calls: int = MAX_TOOL_CALLS) -> None:
         self._chat, self._inspect, self._decisions, self._today = chat, inspect, decisions, today
+        # "when" is measured from now; a clock that isn't on `today` (tests, replays) falls back to midday
+        self._now = now if now is not None and now.date() == today else datetime.combine(today, ASSUMED_PASS_TIME)
         self._max_turns, self._max_calls = max_turns, max_tool_calls
 
     def run(self, shortlist: Sequence[Candidate]) -> AgentOutcome:
@@ -247,7 +251,7 @@ class Investigator:
         for c in shortlist:
             steps = out.traces.setdefault(c.neo_reference_id, [shared])
             entry: dict[str, Any] = {"neo_reference_id": c.neo_reference_id, "name": c.name, "kind": c.kind,
-                                     "pass": {**c.metrics(), "when": _when(c.approach_date, self._today)}}
+                                     "pass": {**c.metrics(), "when": pass_when(c.approach_date, self._now)}}
             if c.kind == "update" and c.current is not None:
                 entry["watchlist_entry"] = c.current.to_json()
                 entry["rules_suggest"] = c.suggested_priority
@@ -261,7 +265,8 @@ class Investigator:
                 entry["object" if tool == "get_object" else "predicted"] = payload
                 steps.append(AgentStep(tool, {**args.model_dump(), "by": "briefing"}, summary))
             candidates.append(entry)
-        return json.dumps({"today": self._today.isoformat(), "operator_decisions": past[0],
+        return json.dumps({"today": self._today.isoformat(), "pass_times": PASS_TIME_NOTE,
+                           "operator_decisions": past[0],
                            "candidates": candidates}, ensure_ascii=False, separators=(",", ":"))
 
     def _past_decisions(self, limit: int) -> tuple[list[dict[str, Any]], str]:
@@ -310,32 +315,50 @@ class Investigator:
             raise _ToolError(f"could not read {ref}: {exc}") from exc
 
     def _object(self, args: GetObjectArgs) -> tuple[dict[str, Any], str]:
+        """The object as named fields (no packed strings or positional arrays the model would have to decode)."""
         d = self._detail(args.neo_reference_id)
         r, orbit = d.row, d.orbit.orbit if d.orbit else None
-        size = (f"{r.estimated_diameter_min_km * 1000:.0f}-{r.estimated_diameter_max_km * 1000:.0f} m"
-                if r.estimated_diameter_min_km and r.estimated_diameter_max_km else "unknown")
+        diameter = ({"min": round(r.estimated_diameter_min_km * 1000), "max": round(r.estimated_diameter_max_km * 1000)}
+                    if r.estimated_diameter_min_km and r.estimated_diameter_max_km else None)
         moid_ld = round(au_to_ld(orbit.moid_au), 2) if orbit and orbit.moid_au is not None else None
-        passes = [[a.close_approach_date.isoformat(), _ld(a.miss_distance_km), round(a.relative_velocity_km_s, 1)]
-                  for a in d.approach_history[:3]]
-        alerts = sorted({f"{a.rule}:{a.severity.name.lower()}" for a in d.alerts})
-        payload = {"size": size, "hazardous": r.is_potentially_hazardous, "sentry": r.is_sentry_object,
-                   "orbit_class": orbit.orbit_class if orbit else None, "moid_ld": moid_ld,
-                   "recent_passes_date_ld_kms": passes, "alerts": alerts}
+        worst: dict[str, Any] = {}
+        for alert in d.alerts:  # most severe first: keep each rule's worst, with what it measured
+            worst.setdefault(alert.rule, alert)
+        payload = {
+            "diameter_m": diameter, "absolute_magnitude_h": r.absolute_magnitude_h,
+            "potentially_hazardous": r.is_potentially_hazardous, "sentry": r.is_sentry_object,
+            "orbit": {"class": orbit.orbit_class, "moid_ld": moid_ld} if orbit else None,
+            "recent_passes": [self._pass(a, velocity=True) for a in d.approach_history[:3]],
+            "recorded_passes_total": len(d.approach_history),
+            "alerts": [{"rule": a.rule, "severity": a.severity.name.lower(), "message": a.message,
+                        "date": a.close_approach_date.isoformat() if a.close_approach_date else None}
+                       for a in list(worst.values())[:5]],
+        }
+        size = f"{diameter['min']}-{diameter['max']} m" if diameter else "size unknown"
         summary = (f"{size}, {'PHA' if r.is_potentially_hazardous else 'not PHA'}"
                    f"{', Sentry' if r.is_sentry_object else ''}, "
                    + (f"orbit {orbit.orbit_class or '?'}, MOID {moid_ld} LD" if orbit else "orbit not cached")
-                   + f", {len(d.approach_history)} recorded pass(es), {len(alerts)} alert type(s)")
+                   + f", {len(d.approach_history)} recorded pass(es), {len(worst)} alert type(s)")
         return payload, summary
+
+    def _pass(self, a: ApproachSummary, *, velocity: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {"date": a.close_approach_date.isoformat(), "when": pass_when(a.close_approach_date,
+                                                                                           self._now),
+                               "miss_ld": _ld(a.miss_distance_km)}
+        if velocity:
+            out["velocity_km_s"] = round(a.relative_velocity_km_s, 1)
+        return out
 
     def _upcoming(self, args: UpcomingArgs) -> tuple[dict[str, Any], str]:
         d = self._detail(args.neo_reference_id)
         if d.orbit is None or d.orbit.orbit.approaches is None:
-            return {"tracked": False}, "orbit not cached"
+            return {"orbit_cached": False}, "orbit not cached"
         until = self._today + timedelta(days=round(365.25 * args.years))
         found = [a for a in d.orbit.orbit.approaches if self._today <= a.close_approach_date <= until]
-        payload: dict[str, Any] = {"years": args.years, "count": len(found), "passes_date_ld": [
-            [a.close_approach_date.isoformat(), _ld(a.miss_distance_km)] for a in found[:MAX_PASSES]]}
         closest = min(found, key=lambda a: a.miss_distance_km, default=None)
+        payload: dict[str, Any] = {"years": args.years, "count": len(found),
+                                   "closest": self._pass(closest) if closest else None,
+                                   "passes": [self._pass(a) for a in found[:MAX_PASSES]]}
         if closest is None:
             return payload, f"no predicted passes in {args.years} y"
         return payload, (f"{len(found)} pass(es) in {args.years} y; closest {_ld(closest.miss_distance_km)} LD "
@@ -393,18 +416,6 @@ def _brief_error(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in exc.errors()[:3])
     return str(exc)
-
-
-def _when(day: date, today: date) -> str:
-    """A pass date as people say it, so the model never does date arithmetic ("passed today" a day late)."""
-    days = (day - today).days
-    if days == 0:
-        return "today"
-    if days == -1:
-        return "yesterday"
-    if days == 1:
-        return "tomorrow"
-    return f"{-days} days ago" if days < 0 else f"in {days} days"
 
 
 def _check_update_threshold(threshold: float, candidate: Candidate) -> None:
