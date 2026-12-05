@@ -24,7 +24,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -64,6 +64,11 @@ call again unchanged only if retryable.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+SortName = Literal["newest_pass", "oldest_pass", "closest", "farthest", "fastest", "slowest", "largest", "name"]
+#: Plain words for agents, mapped to the catalog's sort keys (the REST API keeps its own).
+SORTS: Final[dict[str, SortKey]] = {
+    "newest_pass": "-approach_date", "oldest_pass": "approach_date", "closest": "distance", "farthest": "-distance",
+    "fastest": "-velocity", "slowest": "velocity", "largest": "-diameter", "name": "name"}
 MAX_PAGE: Final = 50
 Format = Annotated[ResponseFormat, Field(description='"concise" (default) answers most questions; "detailed" adds '
                                                      "orbit elements, more passes and the agent's evidence.")]
@@ -242,11 +247,13 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                                                             "objects (true) or only others (false).")] = None,
         max_miss_distance_ld: Annotated[float | None, Field(gt=0, description="Only objects whose latest pass came "
                                                             "at least this close, in LD.")] = None,
+        passed_within_days: Annotated[int | None, Field(ge=1, le=3653, description="Latest pass in the last N "
+                                                        "days (instead of passed_from).")] = None,
         passed_from: Annotated[date | None, Field(description="Latest pass on or after (YYYY-MM-DD).")] = None,
         passed_to: Annotated[date | None, Field(description="Latest pass on or before (YYYY-MM-DD).")] = None,
         watched: Annotated[bool | None, Field(description="Only watched (true) or unwatched (false).")] = None,
-        sort: Annotated[SortKey, Field(description='"-approach_date" newest pass first (default), "distance" closest '
-                                       'first, "-velocity" fastest, "-diameter" largest, "name".')] = "-approach_date",
+        sort: Annotated[SortName, Field(description="newest_pass (default), oldest_pass, closest, farthest, "
+                                        "fastest, slowest, largest or name.")] = "newest_pass",
         limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 10,
         offset: Offset = 0,
         response_format: Format = "concise",
@@ -254,12 +261,16 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         """Find stored near-Earth objects by name and filters (combined with AND). Each result has its latest
         recorded pass, the worst alert raised for it, and whether it is watched. Prefer filters to paging through
         everything; for one object's full picture use get_object."""
+        if passed_within_days is not None and passed_from is not None:
+            raise AgentError("INVALID_ARGUMENTS", "Give passed_within_days or passed_from, not both.",
+                             "Drop one of them.", field="passed_within_days")
+        since = backend.today() - timedelta(days=passed_within_days) if passed_within_days else passed_from
         with _errors(), backend.catalog() as catalog:
             page = catalog.list_objects(ObjectQuery(
                 q=name_contains.strip() if name_contains and name_contains.strip() else None,
                 hazardous=potentially_hazardous, max_distance_ld=max_miss_distance_ld,
-                min_severity=_severity(min_alert_level), approach_from=passed_from, approach_to=passed_to,
-                watched=watched, sort=sort, limit=limit, offset=offset))
+                min_severity=_severity(min_alert_level), approach_from=since, approach_to=passed_to,
+                watched=watched, sort=SORTS[sort], limit=limit, offset=offset))
         items = [v.ObjectItem.of(r, response_format, backend.clock()) for r in page.rows]
         nxt = _next(page.total, offset, len(items))
         hint = None

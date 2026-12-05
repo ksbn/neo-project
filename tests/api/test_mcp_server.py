@@ -20,7 +20,7 @@ from mcp.types import CallToolResult
 from planetary_defense.domain.errors import StorageError
 from planetary_defense.mcp_server.server import INSTRUCTIONS, Backend, build_server
 
-from .conftest import KF54, NEAR, TODAY, ZOOZVE
+from .conftest import BARE, FAST, KF54, NEAR, TODAY, ZOOZVE
 
 READS = ["get_situation_report", "search_objects", "get_object", "list_upcoming_passes", "get_watchlist",
          "list_watchlist_proposals"]
@@ -120,7 +120,7 @@ def test_the_situation_report_answers_whats_going_on_in_one_call(mcp):
 def test_search_by_name_and_filters_with_names_next_to_ids(mcp):
     found = ok(mcp, "search_objects", {"name_contains": "zoozve"})
     assert [(i["name"], i["neo_reference_id"]) for i in found["items"]] == [("524522 Zoozve (2002 VE68)", ZOOZVE)]
-    close = ok(mcp, "search_objects", {"max_miss_distance_ld": 1, "sort": "distance"})
+    close = ok(mcp, "search_objects", {"max_miss_distance_ld": 1, "sort": "closest"})
     assert [i["neo_reference_id"] for i in close["items"]] == [NEAR]
     assert close["items"][0]["latest_pass"]["miss_distance_ld"] == pytest.approx(0.8, abs=0.01)
 
@@ -477,3 +477,23 @@ def test_every_call_is_counted_by_tool_and_outcome(mcp, monkeypatch):
     assert [a for _, a in counted] == [{"tool": "get_watchlist", "outcome": "ok"},
                                        {"tool": "search_objects", "outcome": "INVALID_ARGUMENTS"},
                                        {"tool": "unknown", "outcome": "UNKNOWN_TOOL"}]
+
+
+# --------------------------------------------------------------------------- inputs in plain words
+
+
+def test_sort_takes_plain_words(mcp):
+    def order(sort: str) -> list[str]:
+        return [i["neo_reference_id"] for i in ok(mcp, "search_objects", {"sort": sort})["items"]]
+    assert order("closest")[0] == NEAR and order("farthest")[0] == BARE  # 0.8 LD and 100 LD
+    assert order("fastest")[0] == FAST and order("newest_pass")[0] == FAST  # 35 km/s, passed 2026-11-21
+    assert order("largest")[0] == KF54  # 650 m
+    err = error_body(mcp, "search_objects", {"sort": "distance"})  # the old code, as an agent might guess it
+    assert err["fix"] == 'Use "closest".' and "newest_pass" in err["choices"]
+
+
+def test_a_relative_window_instead_of_date_arithmetic(mcp):
+    recent = ok(mcp, "search_objects", {"passed_within_days": 3})  # today is 2026-11-22: 19-22 November
+    assert {i["neo_reference_id"] for i in recent["items"]} == {NEAR, FAST}
+    both = error_body(mcp, "search_objects", {"passed_within_days": 3, "passed_from": "2026-11-01"})
+    assert both["code"] == "INVALID_ARGUMENTS" and "not both" in both["message"]
