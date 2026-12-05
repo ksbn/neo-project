@@ -88,3 +88,21 @@ Measured on the local database, per tool call:
   at 12:00 UTC, and the instructions state the 12-hour uncertainty. The Watchlist Analyst's briefing uses the same,
   and now gives the model named fields (diameter, orbit, passes with `when`, alerts with their messages) instead of
   packed strings and positional arrays: about 2,500 tokens for 8 candidates, up from 1,600.
+
+## Update 2026-12-05: inputs, outputs and errors
+
+* **Errors have one shape** for every failed call, as text and `structuredContent`:
+  `{"error": {code, message, field, fix, choices, retryable, retry_after_s, incident}}`. Codes follow the REST API
+  (`NOT_FOUND`, `ALREADY_WATCHED`, `STORAGE_UNAVAILABLE`, ...) plus `INVALID_ARGUMENTS`, `AMBIGUOUS_OBJECT` and
+  `UNKNOWN_TOOL`. One hook (`AstraeaServer.call_tool`) builds them, so tools only raise.
+* **Invalid arguments in plain words.** Pydantic's text (type codes, regular expressions, a docs link) became one
+  line with an example, a readable format and the closest valid choice: `"high"` for an alert level gets
+  `Use "warning"` (alert levels and priorities stay separate scales; the agent is told, not guessed for).
+* **Retry or not:** a busy database is `retryable` after 5 s (as the API's `Retry-After`); a bug gets an
+  `incident` ID that is logged with the traceback, and nothing from the exception reaches the agent.
+* **Inputs:** `sort` takes plain words (`newest_pass`, `closest`, `fastest`, `largest`, ...); `passed_within_days`
+  replaces date arithmetic.
+* **Outputs:** `next_steps` are calls the agent can make as is (the next page, the proposals waiting, the object
+  behind an alert), and only ever read tools; cut lists carry their totals; object answers carry `data_as_of`
+  (when the pipeline last succeeded, cached for a minute); a test keeps each reply within a size budget.
+* **Telemetry:** `astraea.mcp.tool_calls` counts calls by tool and outcome (`ok` or the error code).

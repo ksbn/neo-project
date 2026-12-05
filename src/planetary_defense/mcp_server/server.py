@@ -158,6 +158,26 @@ def _next(total: int, offset: int, returned: int) -> int | None:
     return offset + returned if offset + returned < total else None
 
 
+def _args(**given: Any) -> dict[str, Any]:
+    """The arguments worth repeating in a next step: set ones, minus defaults (pass ``(value, default)``)."""
+    out = {}
+    for name, value in given.items():
+        if isinstance(value, tuple):
+            value, default = value
+            if value == default:
+                continue
+        if value is not None:
+            out[name] = value.isoformat() if isinstance(value, date) else value
+    return out
+
+
+def _more(tool: str, args: dict[str, Any], next_offset: int | None) -> list[v.NextStep] | None:
+    """The call for the next page, ready to make as is."""
+    if next_offset is None:
+        return None
+    return [v.NextStep(tool=tool, args={**args, "offset": next_offset}, why="the next page")]
+
+
 def _upcoming(reader: UpcomingReader, rules: tuple[Rule, ...], today: date, within_days: int,
               min_severity: Severity | None, now: datetime) -> list[v.UpcomingItem]:
     passes = reader.upcoming_approaches(today, today + timedelta(days=within_days), 2000)
@@ -214,12 +234,18 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         hints = []
         if hours is None or hours > 36:
             hints.append("The data may be stale: the pipeline has not succeeded in the last 36 hours.")
+        steps = []
         if pending_total:
-            hints.append("Review pending proposals with list_watchlist_proposals; approve or reject only if the "
-                         "user asks.")
+            hints.append("Approve or reject proposals only if the user asks.")
+            steps.append(v.NextStep(tool="list_watchlist_proposals", args={},
+                                    why=f"{pending_total} proposal(s) await the operator"))
         if ahead:
-            hints.append("Inspect an alerted pass with get_object, or see more with list_upcoming_passes.")
+            steps.append(v.NextStep(tool="get_object", args={"object": ahead[0].neo_reference_id},
+                                    why=f"the first alerted pass ahead: {ahead[0].name}"))
         closest = summary.closest
+        if closest:
+            steps.append(v.NextStep(tool="get_object", args={"object": closest[0]},
+                                    why=f"the closest recent pass: {closest[1]}"))
         report = v.SituationReport(
             today=today,
             data=v.Freshness(last_success_at=last_ok.astimezone(UTC) if last_ok else None, hours_since_success=hours,
@@ -234,7 +260,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
             alerted_passes_next_30_days=ahead[:5], pending_proposals=pending_total,
             pending_preview=[v.PendingBrief(proposal_id=p.id, name=p.name, kind=p.kind,
                                             suggested_priority=p.suggested_priority) for p in pending],
-            hints=hints)
+            hints=hints, next_steps=steps or None)
         return _result(report)
 
     @mcp.tool(title="Search objects", annotations=READ)
@@ -277,8 +303,15 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         if not items:
             hint = "Nothing matched. Loosen a filter, or check the spelling of name_contains."
         elif nxt is not None and page.total > 3 * limit:
-            hint = f"{page.total} match. Narrow with a filter rather than paging, or continue with offset={nxt}."
-        return _result(v.ObjectList(total=page.total, returned=len(items), next_offset=nxt, hint=hint, items=items))
+            hint = f"{page.total} match. Narrow with a filter rather than paging through them."
+        args = _args(name_contains=name_contains, min_alert_level=min_alert_level,
+                     potentially_hazardous=potentially_hazardous, max_miss_distance_ld=max_miss_distance_ld,
+                     passed_within_days=passed_within_days, passed_from=passed_from, passed_to=passed_to,
+                     watched=watched, sort=(sort, "newest_pass"), limit=(limit, 10),
+                     response_format=(response_format, "concise"))
+        return _result(v.ObjectList(total=page.total, returned=len(items), next_offset=nxt, hint=hint,
+                                    next_steps=_more("search_objects", args, nxt), data_as_of=backend.data_as_of(),
+                                    items=items))
 
     @mcp.tool(title="Get object", annotations=READ)
     def get_object(object: ObjectRef, response_format: Format = "concise") -> Annotated[CallToolResult,
@@ -288,7 +321,8 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         to Earth's) and how it is watched. A name matching several objects returns the choices."""
         with _errors(), backend.catalog() as catalog:
             detail = catalog.get_object(_resolve(catalog, object))
-        return _result(v.ObjectReport.of(detail, backend.today(), response_format, backend.clock()))
+        report = v.ObjectReport.of(detail, backend.today(), response_format, backend.clock())
+        return _result(report.model_copy(update={"data_as_of": backend.data_as_of()}))
 
     @mcp.tool(title="Upcoming passes", annotations=READ)
     def list_upcoming_passes(
@@ -307,10 +341,11 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
                               backend.clock())
         page = items[offset:offset + limit]
         nxt = _next(len(items), offset, len(page))
-        hint = (f"{len(items)} passes; continue with offset={nxt} or raise min_alert_level." if nxt is not None
-                else None)
+        hint = f"{len(items)} passes; raise min_alert_level to see only the notable ones." if nxt is not None else None
+        args = _args(within_days=(within_days, 30), min_alert_level=min_alert_level, limit=(limit, 10))
         return _result(v.UpcomingList(total=len(items), returned=len(page), next_offset=nxt, hint=hint,
-                                      within_days=within_days, items=page))
+                                      next_steps=_more("list_upcoming_passes", args, nxt),
+                                      within_days=within_days, data_as_of=backend.data_as_of(), items=page))
 
     @mcp.tool(title="Watchlist", annotations=READ)
     def get_watchlist(limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 25,
@@ -320,8 +355,9 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         with _errors(), backend.catalog() as catalog:
             page = catalog.list_watchlist(limit, offset)
         items = [v.WatchView.of(e) for e in page.entries]
-        return _result(v.WatchlistView(total=page.total, returned=len(items),
-                                       next_offset=_next(page.total, offset, len(items)), items=items))
+        nxt = _next(page.total, offset, len(items))
+        return _result(v.WatchlistView(total=page.total, returned=len(items), next_offset=nxt,
+                                       next_steps=_more("get_watchlist", _args(limit=(limit, 25)), nxt), items=items))
 
     @mcp.tool(title="Watchlist proposals", annotations=READ)
     def list_watchlist_proposals(
@@ -341,8 +377,11 @@ def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
         hint = None
         if not items and status is ProposalStatus.PENDING and offset == 0:
             hint = "Nothing pending. run_watchlist_analyst looks for new candidates (if the user wants that)."
-        return _result(v.ProposalList(total=total, returned=len(items), next_offset=_next(total, offset, len(items)),
-                                      hint=hint, status=status.value, items=items))
+        nxt = _next(total, offset, len(items))
+        args = _args(status=(status.value, "pending"), limit=(limit, 10), response_format=(response_format, "concise"))
+        return _result(v.ProposalList(total=total, returned=len(items), next_offset=nxt, hint=hint,
+                                      next_steps=_more("list_watchlist_proposals", args, nxt), status=status.value,
+                                      items=items))
 
     # ------------------------------------------------------------------ prompts (slash commands in most clients)
 

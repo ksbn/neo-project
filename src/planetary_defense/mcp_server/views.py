@@ -96,14 +96,24 @@ class ObjectItem(View):
                    diameter_min_m=_km_m(r.estimated_diameter_min_km) if detailed else None)
 
 
+class NextStep(View):
+    """A read-only call the agent can make as is (write tools are never suggested: they are the user's call)."""
+
+    tool: str
+    args: dict[str, Any]
+    why: str
+
+
 class Page(View):
     total: int
     returned: int
     next_offset: int | None = None
     hint: str | None = None
+    next_steps: list[NextStep] | None = None
 
 
 class ObjectList(Page):
+    data_as_of: datetime | None = None  # when the pipeline last succeeded: how fresh these passes are
     items: list[ObjectItem]
 
 
@@ -151,7 +161,9 @@ class ObjectReport(View):
     alerts: list[AlertView]
     alerts_total: int
     recent_passes: list[Pass]
+    recent_passes_total: int  # recorded passes stored (up to 50 are read)
     watch: WatchView | None = None
+    data_as_of: datetime | None = None
     nasa_jpl_url: str | None = None
     hint: str | None = None
 
@@ -179,7 +191,7 @@ class ObjectReport(View):
         return cls(object=ObjectItem.of(d.row, fmt, now),
                    next_predicted_pass=Pass.of(upcoming, now) if upcoming else None,
                    orbit=orbit, alerts=[AlertView.of(a) for a in alerts], alerts_total=len(d.alerts),
-                   recent_passes=[Pass.of(a, now) for a in history],
+                   recent_passes=[Pass.of(a, now) for a in history], recent_passes_total=len(d.approach_history),
                    watch=WatchView.of(d.watch) if d.watch else None,
                    nasa_jpl_url=d.nasa_jpl_url if detailed else None, hint=hint)
 
@@ -196,6 +208,7 @@ class UpcomingItem(View):
 
 class UpcomingList(Page):
     within_days: int
+    data_as_of: datetime | None = None
     items: list[UpcomingItem]
     covers: str = "objects whose orbit is cached; others' future passes are unknown here"
 
@@ -306,6 +319,7 @@ class SituationReport(View):
     pending_proposals: int
     pending_preview: list[PendingBrief]
     hints: list[str]
+    next_steps: list[NextStep] | None = None
 
 
 class WriteResult(View):

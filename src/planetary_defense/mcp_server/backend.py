@@ -20,11 +20,14 @@ entry point         builds                                             tools
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
+from typing import Any, Final
 
 import psycopg
 
@@ -35,6 +38,8 @@ from planetary_defense.domain.anomaly_rules import AlertThresholds, Rule, defaul
 from planetary_defense.domain.proposals import ProposalCriteria
 
 ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
+FRESHNESS_TTL_S: Final = 60.0
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -55,10 +60,27 @@ class Backend:
     thresholds: AlertThresholds | None = None
     llm: ChatClient | None = None
     llm_missing_reason: str = "no LLM provider is configured"
+    _memo: dict[str, tuple[float, Any]] = field(default_factory=dict, compare=False, repr=False)
 
     @cached_property
     def rules(self) -> tuple[Rule, ...]:
         return tuple(default_rules(self.thresholds))
+
+    def data_as_of(self) -> datetime | None:
+        """When the pipeline last succeeded (cached for a minute); None if unknown. Never fails a tool call."""
+        from planetary_defense.infrastructure.repository import IngestionRunRepository
+
+        hit = self._memo.get("data_as_of")
+        if hit is not None and time.monotonic() - hit[0] < FRESHNESS_TTL_S:
+            return hit[1]
+        try:
+            with self.open_connection() as conn:
+                value = IngestionRunRepository(conn).pipeline_status().last_success_at
+        except Exception as exc:  # noqa: BLE001 - freshness is a courtesy, never a failure
+            logger.warning("Could not read when the data was last synced: %s", type(exc).__name__)
+            return hit[1] if hit is not None else None
+        self._memo["data_as_of"] = (time.monotonic(), value)
+        return value
 
     # ------------------------------------------------------------------ entry points
 

@@ -382,6 +382,8 @@ def test_an_id_is_checked_with_one_query_not_a_second_full_load(seeded, monkeypa
     monkeypatch.setattr(psycopg.Cursor, "execute", counting)
 
     server = server_for(seeded)
+    ok(server, "get_object", {"object": ZOOZVE})  # warms the cached data_as_of (one query a minute)
+    statements.clear()
     ok(server, "get_object", {"object": ZOOZVE})
     by_id = len(statements)
     statements.clear()
@@ -497,3 +499,53 @@ def test_a_relative_window_instead_of_date_arithmetic(mcp):
     assert {i["neo_reference_id"] for i in recent["items"]} == {NEAR, FAST}
     both = error_body(mcp, "search_objects", {"passed_within_days": 3, "passed_from": "2026-11-01"})
     assert both["code"] == "INVALID_ARGUMENTS" and "not both" in both["message"]
+
+
+# --------------------------------------------------------------------------- outputs: next steps, totals, freshness
+
+
+def test_next_steps_are_ready_to_call_and_only_ever_reads(mcp):
+    first = ok(mcp, "search_objects", {"potentially_hazardous": False, "sort": "closest", "limit": 2})
+    step = first["next_steps"][0]
+    assert step == {"tool": "search_objects", "why": "the next page",
+                    "args": {"potentially_hazardous": False, "sort": "closest", "limit": 2, "offset": 2}}
+    second = ok(mcp, step["tool"], step["args"])  # made exactly as suggested
+    assert second["returned"] == 1 and "next_steps" not in second
+    ok(mcp, "run_watchlist_analyst", {"use_llm": False})
+    report = ok(mcp, "get_situation_report")
+    tools = {s["tool"] for s in report["next_steps"]}
+    assert "list_watchlist_proposals" in tools and tools <= set(READS)  # never a write tool
+    assert {"tool": "get_object", "args": {"object": NEAR}, "why": "the closest recent pass: (2026 WN1)"} in \
+        report["next_steps"]
+
+
+def test_cut_lists_say_how_many_there_are(mcp):
+    zoozve = ok(mcp, "get_object", {"object": ZOOZVE})
+    assert zoozve["recent_passes_total"] >= len(zoozve["recent_passes"]) and "alerts_total" in zoozve
+
+
+def test_object_answers_say_how_fresh_the_data_is(seeded):
+    from datetime import date as d
+
+    from planetary_defense.domain.models import IngestionRun, RunStatus
+    from planetary_defense.infrastructure.repository import IngestionRunRepository
+
+    IngestionRunRepository(seeded).record(IngestionRun(
+        datetime(2026, 11, 22, 6, 0, tzinfo=UTC), datetime(2026, 11, 22, 6, 5, tzinfo=UTC), d(2026, 11, 19),
+        d(2026, 11, 22), RunStatus.SUCCESS))
+    server = server_for(seeded)
+    for tool, args in (("search_objects", {}), ("get_object", {"object": ZOOZVE}), ("list_upcoming_passes", {})):
+        assert ok(server, tool, args)["data_as_of"].startswith("2026-11-22T06:05"), tool
+
+
+def test_replies_stay_within_a_size_budget(mcp):
+    """Concise defaults keep each answer small; an item's size bounds a full page (10 by default)."""
+    ok(mcp, "run_watchlist_analyst", {"use_llm": False})
+    for tool, args, budget in (("get_situation_report", {}, 3_000), ("search_objects", {}, 4_000),
+                               ("get_object", {"object": ZOOZVE}, 2_500), ("list_upcoming_passes",
+                               {"within_days": 3653}, 2_000), ("get_watchlist", {}, 2_000),
+                               ("list_watchlist_proposals", {}, 6_000)):
+        text = call(mcp, tool, args).content[0].text  # type: ignore[union-attr]
+        assert len(text) <= budget, (tool, len(text))
+    items = ok(mcp, "search_objects", {"limit": 50})["items"]
+    assert max(len(json.dumps(i, separators=(",", ":"))) for i in items) <= 360

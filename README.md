@@ -270,7 +270,8 @@ An **MCP server** lets your own chat agent use ASTRAEA ([ADR 0010](docs/adr/0010
 through the proposals with me". Ten tools, designed for agents: names instead of bare IDs, short answers by default
 (`response_format: "detailed"` for more), hints on what to do next, and honest read-only/destructive hints so the
 client asks before changing your watchlist. Two prompts, **daily_briefing** and **review_proposals**, show up as
-slash commands.
+slash commands. A failed call returns `{"error": {code, message, fix, retryable}}` with the REST API's codes and
+a plain-language fix (e.g. *Use "warning"*), and answers suggest their `next_steps` as ready-to-make read calls.
 
 | Tool | What it does |
 |---|---|
