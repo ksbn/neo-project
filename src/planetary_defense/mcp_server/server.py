@@ -126,12 +126,8 @@ def _resolve(catalog: CatalogService, ref: str) -> str:
 
     A number is an ID if an object has it, else part of a name (designations contain years: "2026").
     """
-    if ref.isdigit():
-        try:
-            catalog.get_object(ref)
-            return ref
-        except NotFound:
-            pass
+    if ref.isdigit() and catalog.exists(ref):
+        return ref
     page = catalog.list_objects(ObjectQuery(q=ref, sort="name", limit=6))
     rows = page.rows
     if not rows:

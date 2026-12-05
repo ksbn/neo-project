@@ -367,3 +367,22 @@ def test_each_tool_opens_only_what_it_needs(seeded, monkeypatch):
         opened.clear()
         ok(server, tool, args)
         assert opened == [expected], tool
+
+
+def test_an_id_is_checked_with_one_query_not_a_second_full_load(seeded, monkeypatch):
+    """get_object by ID used to load the object twice (12 queries); now the ID check is a single query."""
+    statements: list[str] = []
+    original = psycopg.Cursor.execute
+
+    def counting(self, query, *args, **kw):
+        statements.append(str(query))
+        return original(self, query, *args, **kw)
+    monkeypatch.setattr(psycopg.Cursor, "execute", counting)
+
+    server = server_for(seeded)
+    ok(server, "get_object", {"object": ZOOZVE})
+    by_id = len(statements)
+    statements.clear()
+    ok(server, "get_object", {"object": "Zoozve"})  # a search (2 queries) plus the detail
+    by_name = len(statements)
+    assert by_id == by_name - 1  # by ID: one existence check plus the detail

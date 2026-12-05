@@ -57,6 +57,10 @@ class CatalogService:
     def list_objects(self, query: ObjectQuery) -> ObjectPage:
         return self._objects.search(query)
 
+    def exists(self, neo_reference_id: str) -> bool:
+        """Whether the object is stored: one query, for callers that only need to know (not the full detail)."""
+        return self._objects.find(neo_reference_id) is not None
+
     def get_object(self, neo_reference_id: str) -> ObjectDetail:
         """Everything about one object; the orbit comes from the local cache only (never NASA).
 
