@@ -39,3 +39,16 @@ There is one operator. No user management, no third-party identity provider, no 
 * Behind Cloud Run the client address comes from `X-Forwarded-For` (uvicorn `--proxy-headers`), so the
   login limit is per real client.
 * Signing out on one browser does not end other sessions; rotating `AUTH_SESSION_SECRET` does.
+
+## Update 2026-12-11: a shared demo login
+
+For demos, an optional second account: `AUTH_DEMO_USERNAME` (default `demo`), `AUTH_DEMO_PASSWORD_HASH`
+(`neo-api --hash-password --demo`) and `AUTH_DEMO_UNTIL`, its last day. It has the operator's rights, as
+chosen for livelier demos (visitors act on the real data and the operator's LLM quota). Sessions name the account
+and never outlive the last day; shortening or removing the demo signs it out, and the operator is unaffected.
+Signing in after the last day with the right password says so; anything else gets the usual "Wrong username or
+password". Every password is checked on each attempt, so the time taken reveals no account name. No contract
+change: the session's `username` is `demo`. Alternatives considered: Google's Identity-Aware Proxy (each visitor
+needs a Google account added in advance, and it would also block the deploy smoke test and `/mcp`), and personal
+accounts (more to manage for a demo).
+

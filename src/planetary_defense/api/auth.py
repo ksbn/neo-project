@@ -1,5 +1,8 @@
 """The operator login (ADR 0007): scrypt password hashes and HMAC-signed, stateless session cookies.
 
+Besides the operator there may be a shared demo account (``AuthConfig.demo_*``) with the same rights and an
+optional last day; its sessions never outlive that day.
+
 Standard library only. A session token is ``<payload>.<signature>``: the payload is the username and the
 expiry (Unix seconds), base64url-encoded; the signature is HMAC-SHA256 over the payload with
 ``AUTH_SESSION_SECRET``. Nothing is stored server-side, so rotating the secret signs everyone out.
@@ -52,11 +55,18 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def check_credentials(config: AuthConfig, username: str, password: str) -> bool:
-    """Constant-time in the username too: a wrong username and a wrong password look the same."""
-    same_user = hmac.compare_digest(username.encode(), config.username.encode())
-    good_password = verify_password(password, config.password_hash)
-    return same_user and good_password
+def check_credentials(config: AuthConfig, username: str, password: str) -> str | None:
+    """The account these credentials belong to, or None. Ignores the demo's end date (see :func:`issue`).
+
+    Every account's password is checked whatever the username, so a wrong username, a wrong password and the
+    other account's name all take the same time.
+    """
+    found = None
+    for account, stored in config.accounts():
+        same_user = hmac.compare_digest(username.encode(), account.encode())
+        if verify_password(password, stored) and same_user:
+            found = account
+    return found
 
 
 @dataclass(frozen=True)
@@ -69,14 +79,20 @@ def _sign(config: AuthConfig, payload: str) -> str:
     return _b64(hmac.new(config.session_secret.encode(), payload.encode(), hashlib.sha256).digest())
 
 
-def issue(config: AuthConfig, now: datetime) -> tuple[str, Session]:
+def issue(config: AuthConfig, now: datetime, username: str | None = None) -> tuple[str, Session]:
+    """A session for ``username`` (default: the operator), ending no later than the account does."""
+    username = username or config.username
     expires = now + timedelta(hours=config.session_hours)
-    payload = _b64(f"{config.username}|{int(expires.timestamp())}".encode())
-    return f"{payload}.{_sign(config, payload)}", Session(config.username, expires)
+    ends = config.ends_at(username)
+    if ends is not None:
+        expires = min(expires, ends)
+    payload = _b64(f"{username}|{int(expires.timestamp())}".encode())
+    return f"{payload}.{_sign(config, payload)}", Session(username, expires)
 
 
 def read(config: AuthConfig, token: str | None, now: datetime) -> Session | None:
-    """The session in a cookie value, or None if it is missing, tampered with, expired, or for another user."""
+    """The session in a cookie value, or None if it is missing, tampered with, expired, for an account that no
+    longer exists (a renamed operator, a removed demo), or for a demo account past its last day."""
     if not token or token.count(".") != 1:
         return None
     payload, signature = token.split(".")
@@ -87,6 +103,8 @@ def read(config: AuthConfig, token: str | None, now: datetime) -> Session | None
         expires = datetime.fromtimestamp(int(expiry), UTC)
     except (ValueError, UnicodeDecodeError):
         return None
-    if expires <= now or username != config.username:
+    ends = config.ends_at(username)
+    if expires <= now or username not in {account for account, _ in config.accounts()} or (
+            ends is not None and ends <= now):
         return None
     return Session(username, expires)

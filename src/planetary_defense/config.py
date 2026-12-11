@@ -10,7 +10,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from datetime import timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Final, Literal, Self
 
@@ -82,13 +82,43 @@ class LlmConfig:
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """The one operator account of a private deployment (ADR 0007)."""
+    """The operator account of a private deployment (ADR 0007), and optionally a shared demo account.
+
+    The demo account has the operator's rights, its own password, and may end on a date (``demo_until``, the
+    last day it works, inclusive, in UTC): then it can't sign in and its open sessions end.
+    """
 
     username: str
     password_hash: str = field(repr=False)   # scrypt, from `neo-api --hash-password`; never the password
     session_secret: str = field(repr=False)  # signs the session cookies; rotating it signs everyone out
     session_hours: float = 12.0
     cookie_secure: bool = True               # false only for local http testing
+    demo_username: str | None = None
+    demo_password_hash: str = field(default="", repr=False)
+    demo_until: date | None = None
+
+    def accounts(self) -> tuple[tuple[str, str], ...]:
+        """``(username, password hash)`` of every account that may sign in."""
+        demo = ((self.demo_username, self.demo_password_hash),) if self.demo_username else ()
+        return ((self.username, self.password_hash), *demo)
+
+    def ends_at(self, username: str) -> datetime | None:
+        """When the account stops working: the demo account after ``demo_until``; None for no end."""
+        if username != self.demo_username or self.demo_until is None:
+            return None
+        return datetime.combine(self.demo_until + timedelta(days=1), time(), UTC)
+
+
+def _day(raw: str, name: str) -> date | None:
+    """A date written 2027-01-31 or 31/01/2027; None when empty."""
+    if not raw:
+        return None
+    for parse in (date.fromisoformat, lambda text: datetime.strptime(text, "%d/%m/%Y").date()):
+        try:
+            return parse(raw)
+        except ValueError:
+            continue
+    raise ConfigError(f"{name} must be a date like 31/01/2027 or 2027-01-31 (got {raw!r})")
 
 
 def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -212,8 +242,18 @@ class Settings:
             raise ConfigError("AUTH_SESSION_HOURS must be a number of hours") from None
         if not 0 < hours <= 24 * 30:
             raise ConfigError("AUTH_SESSION_HOURS must be between 0 and 720")
-        return AuthConfig(env.get("AUTH_USERNAME") or "operator", password_hash, secret, hours,
-                          _flag(env, "AUTH_COOKIE_SECURE", True))
+        username = env.get("AUTH_USERNAME") or "operator"
+        demo_hash = env.get("AUTH_DEMO_PASSWORD_HASH", "")
+        demo_username, demo_until = None, None
+        if demo_hash:
+            if not demo_hash.startswith("scrypt:") or demo_hash.count(":") != 5:
+                raise ConfigError("AUTH_DEMO_PASSWORD_HASH is not a hash from `neo-api --hash-password --demo`")
+            demo_username = env.get("AUTH_DEMO_USERNAME") or "demo"
+            if demo_username == username:
+                raise ConfigError("AUTH_DEMO_USERNAME must differ from AUTH_USERNAME")
+            demo_until = _day(env.get("AUTH_DEMO_UNTIL", ""), "AUTH_DEMO_UNTIL")
+        return AuthConfig(username, password_hash, secret, hours, _flag(env, "AUTH_COOKIE_SECURE", True),
+                          demo_username, demo_hash, demo_until)
 
     def mcp(self) -> McpConfig | None:
         """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.

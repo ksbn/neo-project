@@ -32,7 +32,8 @@ def test_secrets_never_reach_the_image_or_git():
 
 def test_the_settings_template_holds_no_secrets():
     template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
-    for key in ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET"):
+    for key in ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET",
+                "AUTH_DEMO_PASSWORD_HASH"):
         assert template[key] == "", key
     assert template["DB_SSLMODE"] == "require"
 

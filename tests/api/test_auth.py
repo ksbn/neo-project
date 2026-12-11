@@ -6,7 +6,7 @@ import json
 import shutil
 import subprocess
 from contextlib import nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,7 +18,7 @@ from planetary_defense.api.errors import RateLimiter
 from planetary_defense.config import AuthConfig, Settings
 from planetary_defense.domain.errors import ConfigError
 
-from .conftest import TODAY
+from .conftest import TODAY, ZOOZVE
 from contract import ContractClient
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -240,3 +240,87 @@ def test_after_signing_in_only_paths_on_this_site_are_followed():
                          cwd=Path(__file__).parent)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == list(cases.values())
+
+
+# --------------------------------------------------------------------------- the shared demo account
+
+DEMO_PASSWORD = "demo password for visitors"
+DEMO_HASH = sessions.hash_password(DEMO_PASSWORD, salt=b"fedcba9876543210")
+DEMO_LAST_DAY = date(2026, 11, 30)  # works until 01/12/2026 00:00 UTC; NOW is 29/11/2026 12:00
+WITH_DEMO = AuthConfig("operator", HASH, SECRET, session_hours=12, cookie_secure=False, demo_username="demo",
+                       demo_password_hash=DEMO_HASH, demo_until=DEMO_LAST_DAY)
+
+
+def test_each_account_signs_in_only_with_its_own_password():
+    assert sessions.check_credentials(WITH_DEMO, "operator", PASSWORD) == "operator"
+    assert sessions.check_credentials(WITH_DEMO, "demo", DEMO_PASSWORD) == "demo"
+    assert sessions.check_credentials(WITH_DEMO, "demo", PASSWORD) is None
+    assert sessions.check_credentials(WITH_DEMO, "operator", DEMO_PASSWORD) is None
+    assert sessions.check_credentials(CONFIG, "demo", DEMO_PASSWORD) is None  # no demo configured
+
+
+def test_demo_sessions_never_outlive_the_last_day():
+    token, session = sessions.issue(WITH_DEMO, NOW, "demo")
+    assert session == sessions.Session("demo", NOW + timedelta(hours=12))  # the end is further away
+    late = datetime(2026, 11, 30, 20, 0, tzinfo=UTC)
+    late_token, late_session = sessions.issue(WITH_DEMO, late, "demo")
+    assert late_session.expires_at == datetime(2026, 12, 1, tzinfo=UTC)  # cut at the end, not late + 12 h
+    assert sessions.read(WITH_DEMO, late_token, late + timedelta(hours=3)) == late_session
+    assert sessions.read(WITH_DEMO, late_token, late + timedelta(hours=4)) is None
+
+    longer = AuthConfig("operator", HASH, SECRET, demo_username="demo", demo_password_hash=DEMO_HASH,
+                        demo_until=date(2026, 12, 31))
+    token, _ = sessions.issue(longer, late, "demo")  # issued while the demo ran until 31/12
+    assert sessions.read(longer, token, late + timedelta(hours=5)) is not None
+    assert sessions.read(WITH_DEMO, token, late + timedelta(hours=5)) is None  # shortening it ends sessions too
+    assert sessions.read(CONFIG, token, late) is None  # and removing the demo signs it out
+
+
+def test_the_operator_is_unaffected_by_the_demo_end_date():
+    token, session = sessions.issue(WITH_DEMO, datetime(2026, 11, 30, 20, 0, tzinfo=UTC))
+    assert session.username == "operator" and session.expires_at == datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    assert sessions.read(WITH_DEMO, token, datetime(2026, 12, 1, 7, 0, tzinfo=UTC)) == session
+
+
+def test_the_demo_account_has_the_operators_rights(seeded, clock, caplog):
+    api = ContractClient(TestClient(private_app(seeded, clock, WITH_DEMO), raise_server_exceptions=False))
+    caplog.set_level("INFO")
+    r = sign_in(api, DEMO_PASSWORD, "demo")
+    assert r.status_code == 204 and "Max-Age=43200" in r.headers["set-cookie"]
+    assert api.get("/auth/session").json()["username"] == "demo"
+    assert api.get("/objects").status_code == 200
+    assert api.post("/watchlist", json={"neo_reference_id": ZOOZVE, "priority": "high"}).status_code == 201
+    assert "Demo account demo signed in" in caplog.text
+
+
+def test_after_its_last_day_the_demo_login_says_so_only_to_who_knows_the_password(seeded, clock):
+    api = ContractClient(TestClient(private_app(seeded, clock, WITH_DEMO), raise_server_exceptions=False))
+    clock.now = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    r = sign_in(api, DEMO_PASSWORD, "demo")
+    assert r.status_code == 401 and r.json()["code"] == "INVALID_CREDENTIALS"
+    assert r.json()["message"] == "This demo access ended on 30/11/2026." and "set-cookie" not in r.headers
+    assert sign_in(api, "a guess", "demo").json()["message"] == "Wrong username or password."
+    assert sign_in(api).status_code == 204  # the operator still signs in
+
+
+@pytest.mark.parametrize("written", ["2026-11-30", "30/11/2026"])
+def test_demo_settings(written):
+    config = Settings({"AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET,
+                       "AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": written}).auth()
+    assert config is not None
+    assert (config.demo_username, config.demo_until) == ("demo", DEMO_LAST_DAY)
+    assert DEMO_HASH not in repr(config)
+    no_demo = Settings({"AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET,
+                        "AUTH_DEMO_USERNAME": "demo", "AUTH_DEMO_UNTIL": written}).auth()
+    assert no_demo is not None and no_demo.accounts() == (("operator", HASH),)  # no hash, no demo account
+
+
+@pytest.mark.parametrize(("extra", "match"), [
+    ({"AUTH_DEMO_PASSWORD_HASH": "visitors"}, "AUTH_DEMO_PASSWORD_HASH is not a hash"),
+    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_USERNAME": "operator"}, "must differ"),
+    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "next friday"}, "like 31/01/2027"),
+    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "11/30/2026"}, "like 31/01/2027"),
+])
+def test_bad_demo_settings_are_config_errors(extra, match):
+    with pytest.raises(ConfigError, match=match):
+        Settings({"AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET, **extra}).auth()
