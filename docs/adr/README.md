@@ -15,3 +15,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0008](0008-watchlist-update-proposals.md) | The Watchlist Analyst also proposes updates to watched objects | Accepted |
 | [0009](0009-observability-with-opentelemetry.md) | Observability with OpenTelemetry, viewed in a local Grafana | Accepted |
 | [0010](0010-mcp-server-for-llm-agents.md) | An MCP server for LLM agents | Accepted |
+| [0011](0011-continuous-deployment.md) | Continuous deployment from GitHub Actions to Cloud Run | Accepted |

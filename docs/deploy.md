@@ -175,14 +175,66 @@ It has its own token, separate from the operator login, and opens nothing else.
 To revoke access, create a new token and redeploy with its digest; the old token stops working. To switch it off,
 set `MCP_ENABLED` to `"false"` and redeploy.
 
+## 8. Automatic deploys from GitHub (ADR 0011)
+
+Once this is set up, merging into `main` deploys by itself after CI passes: migrations, then a new revision with
+no traffic, a smoke test of that revision, and only then all traffic. A failed step leaves the running version
+serving. No Google key is stored in GitHub.
+
+**Once, in a terminal signed in to your Google project** (`gcloud auth login`). The commands create a sign-in for
+GitHub that only this repository's `main` branch can use, and a deploy account that can only deploy Cloud Run
+revisions, push images to the one repository, and act as the app's account:
+
+```bash
+PROJECT_ID="$(gcloud config get-value project)"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
+REGION=europe-west3
+REPO=ksbn/neo-project
+DEPLOYER="github-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
+RUNTIME="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"   # the app's account (Cloud Run default)
+
+gcloud services enable iamcredentials.googleapis.com sts.googleapis.com
+
+gcloud iam workload-identity-pools create github --location global --display-name "GitHub Actions"
+gcloud iam workload-identity-pools providers create-oidc github --location global --workload-identity-pool github \
+  --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition "assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'"
+
+gcloud iam service-accounts create github-deployer --display-name "GitHub deploys"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:${DEPLOYER}" --role roles/run.developer
+gcloud artifacts repositories add-iam-policy-binding cloud-run-source-deploy --location "$REGION" \
+  --member "serviceAccount:${DEPLOYER}" --role roles/artifactregistry.writer
+gcloud iam service-accounts add-iam-policy-binding "$RUNTIME" \
+  --member "serviceAccount:${DEPLOYER}" --role roles/iam.serviceAccountUser
+gcloud iam service-accounts add-iam-policy-binding "$DEPLOYER" --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository/${REPO}"
+
+echo "GCP_PROJECT_ID=${PROJECT_ID}"
+echo "GCP_WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/providers/github"
+echo "GCP_DEPLOY_SA=${DEPLOYER}"
+```
+
+None of the printed values is a secret. **In GitHub**, Settings → Secrets and variables → Actions → **Variables**,
+add the three printed values as variables with those names, plus `CD_ENABLED` = `true`. (`GCP_REGION` defaults to
+`europe-west3` and `CLOUD_RUN_SERVICE` to `astraea`.) The database secrets are the ones the scheduled job already
+uses.
+
+**Try it**: Actions → **Deploy** → Run workflow (branch `main`). The run's summary names the new revision.
+
+**Roll back**: Cloud Run → the service → **Revisions** → the previous revision → **Manage traffic** → 100%. Or:
+`gcloud run services update-traffic astraea --region europe-west3 --to-revisions REVISION=100` (then
+`--to-latest` again once a fixed version is deployed, so later deploys move traffic).
+
 ## Updating the deployment
 
-After merging changes into `main`:
-
-1. If the change adds a file under `db/migrations/`, migrate Neon **first**: **Actions → Scheduled pipeline and
-   Watchlist Analyst → Run workflow** (branch `main`). Its first step applies new migrations; wait until it's green.
-   (New code on Cloud Run expects the new columns; old code keeps working on the migrated database.)
-2. Then `scripts/deploy_cloud_run.sh`.
+* **Code**: merge into `main`. CI checks it, then deploys it (section 8). Without section 8, run
+  `scripts/deploy_cloud_run.sh` from an up-to-date `main` after migrating (Actions → Scheduled pipeline and
+  Watchlist Analyst → Run workflow; its first step applies new migrations).
+* **Settings and secrets** (`deploy/cloudrun.env.yaml`): `scripts/deploy_cloud_run.sh`. It refuses to run unless
+  you are on `main`, with no uncommitted or untracked files, and equal to GitHub's `main`, so what it uploads is
+  exactly what CI tested.
 
 ## Checks after deploying
 

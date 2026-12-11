@@ -114,11 +114,11 @@ def test_the_mcp_endpoint_is_off_by_default_in_the_deployment_template():
 
 # --------------------------------------------------------------------------- the build and CI (production readiness)
 
-WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/scheduled-run.yml")
+WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/scheduled-run.yml", ".github/workflows/deploy.yml")
 
 
 def uses(workflow: dict) -> list[str]:
-    return [step["uses"] for job in workflow["jobs"].values() for step in job["steps"] if "uses" in step]
+    return [step["uses"] for job in workflow["jobs"].values() for step in job.get("steps", []) if "uses" in step]
 
 
 def test_the_image_installs_exactly_the_locked_hash_checked_versions_from_pinned_bases():
@@ -135,7 +135,8 @@ def test_the_image_installs_exactly_the_locked_hash_checked_versions_from_pinned
 def test_workflows_pin_actions_by_commit_and_hold_only_read_access():
     for path in WORKFLOWS:
         workflow = yaml.safe_load(read(path))
-        assert workflow["permissions"] == {"contents": "read"}, path
+        expected = {"contents": "read"} | ({"id-token": "write"} if path.endswith("deploy.yml") else {})
+        assert workflow["permissions"] == expected, path
         for action in uses(workflow):
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), f"{path}: {action} is not pinned by SHA"
     env = yaml.safe_load(read(WORKFLOWS[0]))["env"]
@@ -145,8 +146,8 @@ def test_workflows_pin_actions_by_commit_and_hold_only_read_access():
 
 def test_ci_tests_the_lock_the_image_and_fails_without_a_database():
     jobs = yaml.safe_load(read(WORKFLOWS[0]))["jobs"]
-    assert set(jobs) == {"checks", "audit", "migrations", "tests", "image"}
-    runs = {name: "\n".join(str(s.get("run", "")) for s in job["steps"]) for name, job in jobs.items()}
+    assert set(jobs) == {"checks", "audit", "migrations", "tests", "image", "deploy"}
+    runs = {name: "\n".join(str(s.get("run", "")) for s in job.get("steps", [])) for name, job in jobs.items()}
     assert "uv lock --check" in runs["checks"] and "scripts/install_locked.sh dev" in runs["checks"]
     assert "pip-audit" in runs["audit"] and "--require-hashes" in runs["audit"]
     assert jobs["tests"]["env"]["TESTS_REQUIRE_DB"] == "1" and "--cov-fail-under=" in runs["tests"]
@@ -167,3 +168,36 @@ def test_cloud_run_probes_the_process_not_the_database():
     # /livez: a suspended or slow Neon must not restart the container (and /healthz is reserved on Cloud Run)
     assert '--startup-probe "httpGet.path=/livez' in script and '--liveness-probe "httpGet.path=/livez' in script
     assert "healthz" not in script
+
+
+def test_production_deploys_only_tested_commits_through_a_no_traffic_smoke_test():
+    ci = yaml.safe_load(read(".github/workflows/ci.yml"))
+    call = ci["jobs"]["deploy"]
+    assert call["uses"] == "./.github/workflows/deploy.yml"
+    assert set(call["needs"]) == {"checks", "audit", "migrations", "tests", "image"}
+    assert call["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert call["permissions"] == {"contents": "read", "id-token": "write"}  # only this job may sign in to Google
+
+    deploy = yaml.safe_load(read(".github/workflows/deploy.yml"))
+    job = deploy["jobs"]["deploy"]
+    assert job["if"] == "vars.CD_ENABLED == 'true' && github.ref == 'refs/heads/main'"
+    assert deploy["concurrency"]["cancel-in-progress"] is False
+    steps = [str(s.get("run", "")) + str(s.get("uses", "")) for s in job["steps"]]
+    order = [next(i for i, s in enumerate(steps) if marker in s) for marker in (
+        "planetary_defense.infrastructure.migrate", "google-github-actions/auth", "docker push",
+        "--no-traffic", "scripts/smoke_url.sh", "--to-latest")]
+    assert order == sorted(order), "migrate, sign in, push, deploy with no traffic, smoke-test, then traffic"
+    auth = next(s for s in job["steps"] if "google-github-actions/auth" in s.get("uses", ""))
+    assert set(auth["with"]) == {"workload_identity_provider", "service_account"}  # federation, never a key
+
+
+def test_the_manual_deploy_uploads_only_a_clean_checkout_of_main():
+    script = read("scripts/deploy_cloud_run.sh")
+    guard = script.index("git status --porcelain")
+    assert script.index('!= main ]') < guard < script.index("origin/main") < script.index("gcloud run deploy")
+
+
+def test_the_setup_lets_only_this_repositorys_main_branch_deploy():
+    guide = read("docs/deploy.md")
+    assert "assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'" in guide
+    assert "keys create" not in guide  # no service account key, ever

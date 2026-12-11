@@ -1,0 +1,117 @@
+name: Deploy
+
+# Production deploys to Cloud Run (docs/deploy.md, "Automatic deploys"). CI calls this after all its jobs pass on
+# main; "Run workflow" redeploys main by hand. Off until the repository variable CD_ENABLED is "true", so it never
+# runs before the one-time Google setup.
+#
+#   migrate Neon -> build and push the image -> a new revision with NO traffic -> smoke-test that revision's own
+#   URL -> move all traffic to it
+#
+# Any failed step leaves traffic on the running revision. Only the image changes: settings and secrets stay as
+# the service has them (set by scripts/deploy_cloud_run.sh). GitHub signs in to Google with a short-lived token
+# (Workload Identity Federation), so no Google key is stored anywhere.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write  # the short-lived token Google exchanges for the deploy account's access
+
+concurrency:  # one deploy at a time; a newer one waits instead of cancelling one halfway
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.CD_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ steps.promote.outputs.url }}
+    env:
+      PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION || 'europe-west3' }}
+      SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'astraea' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: uv.lock
+
+      - name: Install (the locked versions CI tested)
+        run: |
+          pip install "uv==0.13.13"
+          scripts/install_locked.sh
+
+      # First, so the new code finds its columns; the running code keeps working on the migrated database.
+      # The migrator holds a database lock, so it never overlaps the scheduled job's migration step.
+      - name: Apply new migrations to Neon
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: "5432"
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_SSLMODE: require
+        run: python -m planetary_defense.infrastructure.migrate --dir db/migrations
+
+      - name: Sign in to Google (no stored key)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Build and push the image
+        id: image
+        run: |
+          image="${REGION}-docker.pkg.dev/${PROJECT}/cloud-run-source-deploy/${SERVICE}:${GITHUB_SHA}"
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t "$image" .
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy it as a new revision with no traffic
+        id: revision
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          tag="c-${GITHUB_SHA::7}"
+          gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" --image "$IMAGE" \
+            --no-traffic --tag "$tag" --update-labels "commit=${GITHUB_SHA::7}" --quiet
+          described="$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format json)"
+          revision="$(jq -r '.status.latestCreatedRevisionName' <<<"$described")"
+          url="$(jq -r --arg tag "$tag" '.status.traffic[] | select(.tag == $tag) | .url // empty' <<<"$described")"
+          if [ -z "$url" ]; then echo "No URL for tag $tag" >&2; exit 1; fi
+          echo "New revision $revision at $url (no traffic yet)"
+          { echo "tag=$tag"; echo "revision=$revision"; echo "url=$url"; } >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test the new revision before it gets traffic
+        run: scripts/smoke_url.sh "${{ steps.revision.outputs.url }}"
+
+      - name: Move all traffic to it
+        id: promote
+        env:
+          REVISION: ${{ steps.revision.outputs.revision }}
+          TAG: ${{ steps.revision.outputs.tag }}
+        run: |
+          # "Latest" rather than the revision's name: a pinned name would stop scripts/deploy_cloud_run.sh from
+          # moving traffic later. So first make sure the latest revision is still the one just tested.
+          latest="$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
+                      --format 'value(status.latestCreatedRevisionName)')"
+          [ "$latest" = "$REVISION" ] || { echo "Another revision ($latest) appeared meanwhile; not moving traffic." >&2; exit 1; }
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" --to-latest --quiet
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT" --region "$REGION" \
+            --remove-tags "$TAG" --quiet
+          url="$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
+                   --format 'value(status.url)')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "### Deployed ${GITHUB_SHA::7} as ${REVISION}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Roll back: Cloud Run -> ${SERVICE} -> Revisions -> the previous one -> Manage traffic -> 100%." \
+            >> "$GITHUB_STEP_SUMMARY"

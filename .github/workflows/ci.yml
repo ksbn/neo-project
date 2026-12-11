@@ -6,6 +6,7 @@ name: CI
 #   migrations  db/migrations apply in strict order, roll back completely, and apply again
 #   tests       pytest on PostgreSQL, with a coverage floor; a missing database fails instead of skipping
 #   image       the Dockerfile builds, starts and answers like a deploy should, and passes an image scan (Trivy)
+# On main, when all five pass: deploy (deploy.yml), if CD_ENABLED is "true".
 # Third-party actions and images are pinned by commit SHA or digest (Dependabot proposes updates), since a moved
 # tag would otherwise run new code with this repository's token.
 
@@ -191,3 +192,12 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
             --quiet --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 astraea:ci
+
+  deploy:  # main only, after every check above; deploy.yml does nothing until CD_ENABLED is "true"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [checks, audit, migrations, tests, image]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit

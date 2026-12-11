@@ -26,6 +26,23 @@ if grep -qE '^DB_HOST: *"ep-example-' "$ENV_FILE"; then
 fi
 
 # One instance at most: the cost stays at zero when idle, and the per-client rate limits live in memory.
+# `--source .` uploads this folder, so it must be exactly what CI tested: main, clean, and equal to GitHub's main.
+# (Code normally deploys itself after CI, docs/deploy.md section 8; this script is for settings, or without it.)
+if [ "$(git rev-parse --abbrev-ref HEAD)" != main ]; then
+    echo "Deploy from main only (now on $(git rev-parse --abbrev-ref HEAD)): git switch main && git pull" >&2
+    exit 2
+fi
+if [ -n "$(git status --porcelain)" ]; then
+    echo "Uncommitted or untracked files would be uploaded too; commit, stash or remove them first:" >&2
+    git status --short >&2
+    exit 2
+fi
+git fetch --quiet origin main
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+    echo "This checkout differs from GitHub's main; git pull (or push) first." >&2
+    exit 2
+fi
+
 gcloud run deploy "$SERVICE" \
     --source . \
     --region "$REGION" \
