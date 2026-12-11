@@ -203,6 +203,29 @@ uses.
 `gcloud run services update-traffic astraea --region europe-west3 --to-revisions REVISION=100` (then
 `--to-latest` again once a fixed version is deployed, so later deploys move traffic).
 
+## 9. Optional: a demo login for visitors
+
+A second, shared login for demos. It has the same rights as yours (visitors can watch objects, approve
+proposals and run the analyst on your Groq key) and its own password, and it can stop working on a date you
+choose. Your own login is unaffected by it.
+
+1. Make the demo password's hash (in the project's venv; it asks twice, at least 12 characters):
+   ```bash
+   neo-api --hash-password --demo
+   ```
+2. In `deploy/cloudrun.env.yaml`, paste the printed value and choose the last day:
+   ```yaml
+   AUTH_DEMO_USERNAME: "demo"
+   AUTH_DEMO_PASSWORD_HASH: "scrypt:16384:8:1:..."
+   AUTH_DEMO_UNTIL: "31/12/2026"
+   ```
+3. Apply it: `scripts/deploy_cloud_run.sh` (from an up-to-date `main`).
+
+Give visitors the address, `demo` and the password. After `AUTH_DEMO_UNTIL` the demo login says the access has
+ended, and open demo sessions stop at midnight UTC. To end it earlier, set an earlier day (or empty the hash) and
+run the script again. A new password signs no one out by itself; an earlier day does. Everything visitors change
+is real: the log shows `Demo account demo signed in`, and you can undo watches and decisions afterwards.
+
 ## Updating the deployment
 
 * **Code**: merge into `main`. CI checks it, then deploys it (section 8). Without section 8, run
@@ -217,7 +240,8 @@ uses.
 * `https://...run.app/livez` and `https://...run.app/readyz` → `{"status":"ok"}` (the second one reaches Neon).
 * `https://...run.app/` → the login page; `https://...run.app/api/v1/summary` → `401` before signing in.
 * After signing in: the dashboard with your data, the video, and **Sign out** in the top bar.
-* Cloud Run → the service → **Logs**: `Operator operator signed in` on each sign-in; nothing else noisy.
+* Cloud Run → the service → **Logs**: `Operator operator signed in` (or `Demo account demo signed in`) on each
+  sign-in; nothing else noisy.
 
 ## Troubleshooting
 

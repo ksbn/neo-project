@@ -19,8 +19,8 @@ form.addEventListener("submit", async (e) => {
     await api.login({ username: $("#username").value, password: $("#password").value });
     location.replace(next);
   } catch (err) {
-    const text = err.code === "INVALID_CREDENTIALS" ? "Wrong username or password."
-      : err.code === "RATE_LIMITED" ? err.message : `Could not sign in: ${err.message}`;
+    const text = err.code === "INVALID_CREDENTIALS" || err.code === "RATE_LIMITED" ? err.message
+      : `Could not sign in: ${err.message}`;
     clear(error, el("div", { class: ["banner", "error"] }, text));
     $("#password").select();
   } finally {

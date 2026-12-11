@@ -426,14 +426,23 @@ def create_app(
         response = Response(status_code=204)
         if auth is None:
             return response  # nothing to sign in to
-        if not sessions.check_credentials(auth, payload.username, payload.password):
+        account = sessions.check_credentials(auth, payload.username, payload.password)
+        if account is None:
             telemetry.LOGINS.add(1, {"outcome": "invalid"})
             raise ApiError(401, "INVALID_CREDENTIALS", "Wrong username or password.")
-        token, session = sessions.issue(auth, clock())
-        response.set_cookie(sessions.COOKIE, token, max_age=int(auth.session_hours * 3600), path="/",
-                            httponly=True, secure=auth.cookie_secure, samesite="strict")
-        telemetry.LOGINS.add(1, {"outcome": "success"})
-        logger.info("Operator %s signed in [%s]", session.username, request.state.request_id)
+        now = clock()
+        demo = account == auth.demo_username
+        ends = auth.ends_at(account)
+        if ends is not None and ends <= now:  # only said to someone who knows the demo password
+            telemetry.LOGINS.add(1, {"outcome": "ended"})
+            raise ApiError(401, "INVALID_CREDENTIALS",
+                           f"This demo access ended on {auth.demo_until:%d/%m/%Y}.")
+        token, session = sessions.issue(auth, now, account)
+        response.set_cookie(sessions.COOKIE, token, max_age=max(1, int((session.expires_at - now).total_seconds())),
+                            path="/", httponly=True, secure=auth.cookie_secure, samesite="strict")
+        telemetry.LOGINS.add(1, {"outcome": "success", "account": "demo" if demo else "operator"})
+        logger.info("%s %s signed in [%s]", "Demo account" if demo else "Operator", session.username,
+                    request.state.request_id)
         return response
 
     @app.post(f"{PREFIX}/auth/logout", status_code=204, dependencies=[Depends(limit_writes)])
@@ -500,9 +509,11 @@ def main() -> None:  # pragma: no cover - starts a server
     parser.add_argument("--port", type=int, default=8010)
     parser.add_argument("--hash-password", action="store_true",
                         help="Ask for the operator password and print AUTH_PASSWORD_HASH and AUTH_SESSION_SECRET.")
+    parser.add_argument("--demo", action="store_true",
+                        help="With --hash-password: ask for the demo password and print AUTH_DEMO_PASSWORD_HASH.")
     args = parser.parse_args()
     if args.hash_password:
-        print_login_settings()
+        print_login_settings(demo=args.demo)
         return
     settings = Settings.load()
     try:
@@ -578,15 +589,19 @@ def main() -> None:  # pragma: no cover - starts a server
                 forwarded_allow_ips=settings.forwarded_allow_ips())
 
 
-def print_login_settings() -> None:  # pragma: no cover - interactive
-    """``neo-api --hash-password``: the two settings a private deployment needs (ADR 0007)."""
+def print_login_settings(*, demo: bool = False) -> None:  # pragma: no cover - interactive
+    """``neo-api --hash-password``: the two settings a private deployment needs (ADR 0007); with ``--demo``, the
+    demo account's password hash (it shares the operator's session secret)."""
     import getpass
     import secrets
 
-    password = getpass.getpass("Operator password: ")
+    password = getpass.getpass("Demo password: " if demo else "Operator password: ")
     if len(password) < 12:
         raise SystemExit("Use at least 12 characters.")
     if getpass.getpass("Again: ") != password:
         raise SystemExit("The passwords differ.")
+    if demo:
+        print(f"AUTH_DEMO_PASSWORD_HASH={sessions.hash_password(password)}")
+        return
     print(f"AUTH_PASSWORD_HASH={sessions.hash_password(password)}")
     print(f"AUTH_SESSION_SECRET={secrets.token_urlsafe(48)}")
