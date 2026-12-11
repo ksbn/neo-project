@@ -181,40 +181,16 @@ Once this is set up, merging into `main` deploys by itself after CI passes: migr
 no traffic, a smoke test of that revision, and only then all traffic. A failed step leaves the running version
 serving. No Google key is stored in GitHub.
 
-**Once, in a terminal signed in to your Google project** (`gcloud auth login`). The commands create a sign-in for
-GitHub that only this repository's `main` branch can use, and a deploy account that can only deploy Cloud Run
-revisions, push images to the one repository, and act as the app's account:
+**Once, in a terminal signed in to your Google project** as its Owner (`gcloud auth login`, and
+`gcloud config get-value project` shows the right project):
 
 ```bash
-PROJECT_ID="$(gcloud config get-value project)"
-PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
-REGION=europe-west3
-REPO=ksbn/neo-project
-DEPLOYER="github-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
-RUNTIME="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"   # the app's account (Cloud Run default)
-
-gcloud services enable iamcredentials.googleapis.com sts.googleapis.com
-
-gcloud iam workload-identity-pools create github --location global --display-name "GitHub Actions"
-gcloud iam workload-identity-pools providers create-oidc github --location global --workload-identity-pool github \
-  --issuer-uri https://token.actions.githubusercontent.com \
-  --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-  --attribute-condition "assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'"
-
-gcloud iam service-accounts create github-deployer --display-name "GitHub deploys"
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-  --member "serviceAccount:${DEPLOYER}" --role roles/run.developer
-gcloud artifacts repositories add-iam-policy-binding cloud-run-source-deploy --location "$REGION" \
-  --member "serviceAccount:${DEPLOYER}" --role roles/artifactregistry.writer
-gcloud iam service-accounts add-iam-policy-binding "$RUNTIME" \
-  --member "serviceAccount:${DEPLOYER}" --role roles/iam.serviceAccountUser
-gcloud iam service-accounts add-iam-policy-binding "$DEPLOYER" --role roles/iam.workloadIdentityUser \
-  --member "principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository/${REPO}"
-
-echo "GCP_PROJECT_ID=${PROJECT_ID}"
-echo "GCP_WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/providers/github"
-echo "GCP_DEPLOY_SA=${DEPLOYER}"
+scripts/setup_github_deploy.sh
 ```
+
+It creates a sign-in for GitHub that only this repository's `main` branch can use, and a deploy account that can
+only deploy Cloud Run revisions, push images to the one repository, and act as the app's account. It's safe to
+run again (existing parts are skipped) and ends by printing three values.
 
 None of the printed values is a secret. **In GitHub**, Settings → Secrets and variables → Actions → **Variables**,
 add the three printed values as variables with those names, plus `CD_ENABLED` = `true`. (`GCP_REGION` defaults to
