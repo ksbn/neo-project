@@ -198,6 +198,8 @@ def test_the_manual_deploy_uploads_only_a_clean_checkout_of_main():
 
 
 def test_the_setup_lets_only_this_repositorys_main_branch_deploy():
-    guide = read("docs/deploy.md")
-    assert "assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'" in guide
-    assert "keys create" not in guide  # no service account key, ever
+    setup = read("scripts/setup_github_deploy.sh")
+    assert "assertion.repository == '${REPO}' && assertion.ref == 'refs/heads/main'" in setup
+    assert "REPO=ksbn/neo-project" in setup
+    assert "keys create" not in setup  # no service account key, ever
+    assert "scripts/setup_github_deploy.sh" in read("docs/deploy.md")
