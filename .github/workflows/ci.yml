@@ -74,7 +74,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:15  # keep at Neon's major version
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328  # Neon runs 18; keep the same major
         env:
           POSTGRES_DB: neo_db
           POSTGRES_USER: neo_user
@@ -125,7 +125,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:15  # keep at Neon's major version
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328  # Neon runs 18; keep the same major
         env:
           POSTGRES_DB: neo_db
           POSTGRES_USER: neo_user
@@ -164,7 +164,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:  # for /readyz: the started container must reach a database
-        image: postgres:15
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328  # Neon runs 18; keep the same major
         env:
           POSTGRES_DB: neo_db
           POSTGRES_USER: neo_user

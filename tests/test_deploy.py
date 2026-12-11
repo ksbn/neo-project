@@ -151,8 +151,10 @@ def test_ci_tests_the_lock_the_image_and_fails_without_a_database():
     assert "pip-audit" in runs["audit"] and "--require-hashes" in runs["audit"]
     assert jobs["tests"]["env"]["TESTS_REQUIRE_DB"] == "1" and "--cov-fail-under=" in runs["tests"]
     assert "scripts/smoke_image.sh" in runs["image"] and "--exit-code 1" in runs["image"]
-    for name in ("migrations", "tests", "image"):
-        assert jobs[name]["services"]["postgres"]["image"] == jobs["tests"]["services"]["postgres"]["image"], name
+    database = jobs["tests"]["services"]["postgres"]["image"]
+    assert re.fullmatch(r"postgres:18@sha256:[0-9a-f]{64}", database), database  # Neon's major version
+    for name in ("migrations", "image"):
+        assert jobs[name]["services"]["postgres"]["image"] == database, name
 
 
 def test_dependabot_updates_everything_that_is_pinned():
