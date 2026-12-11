@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start a built image and check it answers the way a deploy should (CI runs it; it works locally too).
+# Start a built image and check it answers the way a deploy should (scripts/smoke_url.sh), and not as root.
+# CI runs it; it works locally too.
 #
 #   docker build -t astraea:ci . && scripts/smoke_image.sh astraea:ci
 #
@@ -24,24 +25,8 @@ docker run -d --name "$name" -p "127.0.0.1:${port}:${port}" --add-host host.dock
     "$image" >/dev/null
 
 fail() { echo "FAIL: $*" >&2; echo "--- container log" >&2; docker logs "$name" >&2 || true; exit 1; }
-status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${base}$1" || true; }
 
-for _ in $(seq 30); do
-    [ "$(status /livez)" = 200 ] && break
-    [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "the container exited"
-    sleep 1
-done
-
-check() {  # path, expected status, what it proves
-    local got; got="$(status "$1")"
-    [ "$got" = "$2" ] || fail "$1 answered $got, expected $2 ($3)"
-    echo "ok  $1 -> $2  $3"
-}
-check /livez 200 "the server is up"
-check /readyz 200 "it reaches the database"
-check /login.html 200 "the login page is served"
-check /api/v1/summary 401 "the API needs a session"
-check / 303 "pages redirect to the login"
+"$(dirname "$0")/smoke_url.sh" "$base" || fail "the container did not answer like a deploy should"
 user="$(docker exec "$name" id -u)"
 [ "$user" = 10001 ] || fail "runs as uid $user, expected the unprivileged 10001"
 echo "ok  runs as uid 10001, not root"
