@@ -96,6 +96,7 @@ class AuthConfig:
     demo_username: str | None = None
     demo_password_hash: str = field(default="", repr=False)
     demo_until: date | None = None
+    demo_analyses_per_hour: int = 3          # analyst runs (the operator's LLM quota), all visitors together
 
     def accounts(self) -> tuple[tuple[str, str], ...]:
         """``(username, password hash)`` of every account that may sign in."""
@@ -110,7 +111,7 @@ class AuthConfig:
 
 
 def _day(raw: str, name: str) -> date | None:
-    """A date written 2027-01-31 or 31/01/2027; None when empty."""
+    """A date written 2027-03-01 or 01/03/2027; None when empty."""
     if not raw:
         return None
     for parse in (date.fromisoformat, lambda text: datetime.strptime(text, "%d/%m/%Y").date()):
@@ -118,7 +119,7 @@ def _day(raw: str, name: str) -> date | None:
             return parse(raw)
         except ValueError:
             continue
-    raise ConfigError(f"{name} must be a date like 31/01/2027 or 2027-01-31 (got {raw!r})")
+    raise ConfigError(f"{name} must be a date like 01/03/2027 or 2027-03-01 (got {raw!r})")
 
 
 def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -252,8 +253,14 @@ class Settings:
             if demo_username == username:
                 raise ConfigError("AUTH_DEMO_USERNAME must differ from AUTH_USERNAME")
             demo_until = _day(env.get("AUTH_DEMO_UNTIL", ""), "AUTH_DEMO_UNTIL")
+        try:
+            analyses = int(env.get("AUTH_DEMO_ANALYSES_PER_HOUR") or 3)
+        except ValueError:
+            raise ConfigError("AUTH_DEMO_ANALYSES_PER_HOUR must be a whole number") from None
+        if not 1 <= analyses <= 60:
+            raise ConfigError("AUTH_DEMO_ANALYSES_PER_HOUR must be between 1 and 60")
         return AuthConfig(username, password_hash, secret, hours, _flag(env, "AUTH_COOKIE_SECURE", True),
-                          demo_username, demo_hash, demo_until)
+                          demo_username, demo_hash, demo_until, analyses)
 
     def mcp(self) -> McpConfig | None:
         """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.
