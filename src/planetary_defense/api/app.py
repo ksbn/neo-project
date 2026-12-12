@@ -136,14 +136,24 @@ def create_app(
     writes = write_limiter or RateLimiter(capacity=20, per_second=0.2)
     logins = login_limiter or RateLimiter(capacity=10, per_second=0.05)  # then one attempt per 20 s
     mcp_app: Any = None
+    oauth: Any = None
     lifespan: Any = None
     if mcp is not None:
         from planetary_defense.mcp_server.http import http_app
         from planetary_defense.mcp_server.server import Backend, build_server
 
+        if mcp.public_url is not None:
+            if auth is None:  # Settings.mcp() refuses this; a direct caller gets a clear error too
+                raise ValueError("OAuth for /mcp needs the operator login: the operator approves each agent")
+            from planetary_defense.mcp_server.oauth import AstraeaOAuthProvider, OAuthStore
+
+            oauth = AstraeaOAuthProvider(OAuthStore(open_connection), public_url=mcp.public_url,
+                                         session_secret=auth.session_secret, operator=auth.username,
+                                         static_token_sha256=mcp.token_sha256)
         mcp_server = build_server(Backend(open_connection, today=today, clock=clock, thresholds=thresholds, llm=llm,
-                                          llm_missing_reason=llm_missing_reason), allow_writes=not mcp.read_only)
-        mcp_app = http_app(mcp_server, mcp.token_sha256)
+                                          llm_missing_reason=llm_missing_reason), allow_writes=not mcp.read_only,
+                                  oauth=oauth)
+        mcp_app = http_app(mcp_server, mcp.token_sha256, oauth=oauth is not None)
 
         @asynccontextmanager
         async def run_mcp(_app: FastAPI) -> AsyncIterator[None]:
@@ -154,15 +164,20 @@ def create_app(
 
     app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None,
                   lifespan=lifespan)
-    if mcp_app is not None:
-        app.router.routes.insert(0, Route(MCP_PATH, endpoint=mcp_app))  # exactly /mcp; not part of openapi.yaml
+    mcp_paths: frozenset[str] = frozenset()
+    if mcp_app is not None:  # exactly these paths; not part of openapi.yaml
+        from planetary_defense.mcp_server.oauth import OAUTH_PATHS
+
+        mcp_paths = frozenset({MCP_PATH, *(OAUTH_PATHS if oauth is not None else ())})
+        for path in sorted(mcp_paths):
+            app.router.routes.insert(0, Route(path, endpoint=mcp_app))
 
     # ------------------------------------------------------------ plumbing
 
     # Declared first, so it runs inside request_id: even a 401 carries X-Request-ID.
     @app.middleware("http")
     async def require_session(request: Request, call_next: Callable[[Request], Any]) -> Response:
-        mcp_call = mcp_app is not None and request.url.path == MCP_PATH  # has its own bearer token
+        mcp_call = request.url.path in mcp_paths  # its own bearer token, or OAuth's public endpoints
         if auth is None or request.url.path in OPEN_PATHS or mcp_call:
             return await call_next(request)
         session = sessions.read(auth, request.cookies.get(sessions.COOKIE), clock())
@@ -476,6 +491,54 @@ def create_app(
         body = SessionOut(auth_enabled=auth is not None, username=session.username if session else None,
                           expires_at=session.expires_at if session else None)
         return JSONResponse(body.model_dump(mode="json"))
+
+    # ------------------------------------------------------------ approving an agent (MCP OAuth, ADR 0013)
+
+    if oauth is not None:
+        from urllib.parse import parse_qs
+
+        from planetary_defense.mcp_server.oauth import CONSENT_HEADERS, CONSENT_PATH, consent_html
+
+        def consent_page(html: str, status: int = 200) -> HTMLResponse:
+            return HTMLResponse(html, status_code=status, headers=CONSENT_HEADERS)
+
+        def operator_only(request: Request) -> HTMLResponse | None:
+            session = getattr(request.state, "session", None)
+            if auth is not None and session is not None and session.username == auth.username:
+                return None
+            return consent_page(consent_html(None, message="Only the operator can connect agents. Sign out and "
+                                             "sign in as the operator to continue."), 403)
+
+        @app.get(CONSENT_PATH, include_in_schema=False, dependencies=[Depends(limit_reads)])
+        def oauth_consent(request: Request,
+                          pending_request: Annotated[str, Query(alias="request", max_length=4096)] = "") -> Response:
+            refused = operator_only(request)
+            if refused is not None:
+                return refused
+            pending = oauth.pending(pending_request)
+            if pending is None:
+                return consent_page(consent_html(None, message="This request has expired or is not valid. Start "
+                                                 "connecting again from the agent."), 400)
+            return consent_page(consent_html(pending, request=pending_request, operator=auth.username if auth else "",
+                                             read_only=mcp is not None and mcp.read_only))
+
+        @app.post(CONSENT_PATH, include_in_schema=False, dependencies=[Depends(limit_writes)])
+        async def oauth_decide(request: Request, body: Annotated[bytes, Depends(raw_body)]) -> Response:
+            origin = request.headers.get("origin")
+            if origin is not None and origin != oauth.public_url:
+                return consent_page(consent_html(None, message="This answer did not come from this page."), 403)
+            refused = operator_only(request)
+            if refused is not None:
+                return refused
+            form = parse_qs(body.decode("utf-8", "replace"), max_num_fields=4)
+            pending = oauth.pending((form.get("request") or [""])[0])
+            if pending is None:
+                return consent_page(consent_html(None, message="This request has expired or is not valid. Start "
+                                                 "connecting again from the agent."), 400)
+            allow = (form.get("decision") or [""])[0] == "allow"
+            session = request.state.session
+            return RedirectResponse(await oauth.decide(pending, allow, session.username), status_code=303,
+                                    headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------------------ contract and dashboard
 

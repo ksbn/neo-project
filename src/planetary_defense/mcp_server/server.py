@@ -209,12 +209,14 @@ def _severity(name: SeverityName | None) -> Severity | None:
 # --------------------------------------------------------------------------- the server
 
 
-def build_server(backend: Backend, *, allow_writes: bool = True) -> MCPServer:
-    """The MCP server over ``backend``; without ``allow_writes`` only the read tools exist."""
+def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = None) -> MCPServer:
+    """The MCP server over ``backend``; without ``allow_writes`` only the read tools exist. ``oauth``: an
+    :class:`~planetary_defense.mcp_server.oauth.AstraeaOAuthProvider` for remote agents (ADR 0013)."""
     from planetary_defense.infrastructure.telemetry import _version
 
     mcp = AstraeaServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
-                    website_url="https://github.com/ksbn/neo-project")
+                        website_url="https://github.com/ksbn/neo-project", auth_server_provider=oauth,
+                        auth=oauth.settings() if oauth is not None else None)
 
     # ------------------------------------------------------------------ reads
 
