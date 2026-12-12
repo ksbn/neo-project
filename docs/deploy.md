@@ -217,14 +217,39 @@ choose. Your own login is unaffected by it.
    ```yaml
    AUTH_DEMO_USERNAME: "demo"
    AUTH_DEMO_PASSWORD_HASH: "scrypt:16384:8:1:..."
-   AUTH_DEMO_UNTIL: "31/12/2026"
+   AUTH_DEMO_UNTIL: "01/03/2027"
    ```
 3. Apply it: `scripts/deploy_cloud_run.sh` (from an up-to-date `main`).
+
+Demo visitors together can run the analyst 3 times an hour (`AUTH_DEMO_ANALYSES_PER_HOUR`, 1 to 60), since each
+run may use your Groq quota; then they're told when to try again. Your own login is never limited by it.
 
 Give visitors the address, `demo` and the password. After `AUTH_DEMO_UNTIL` the demo login says the access has
 ended, and open demo sessions stop at midnight UTC. To end it earlier, set an earlier day (or empty the hash) and
 run the script again. A new password signs no one out by itself; an earlier day does. Everything visitors change
 is real: the log shows `Demo account demo signed in`, and you can undo watches and decisions afterwards.
+
+## 10. Secrets in Secret Manager (ADR 0012)
+
+`scripts/deploy_cloud_run.sh` keeps the secret settings (database password, API keys, password hashes, the
+session secret, the telemetry header) in Google Secret Manager, stored in Frankfurt, and Cloud Run reads them
+from there. They no longer appear in the service's settings in the console. Nothing changes in how you work: edit
+`deploy/cloudrun.env.yaml` and run the script (from the venv). It adds a secret version only when a value
+changed, and prints one line per secret (`stored`, `new version` or `unchanged`), never the value.
+
+Emptying a value in the file removes it from the app on the next run (that's how you end the demo early).
+
+**Once, after the first run with Secret Manager**: revisions made before it still hold the old plain values, and
+anyone with view access to the project can read them there. Delete the old revisions. It's safe: they serve no
+traffic, and the current one is kept:
+
+```bash
+gcloud run revisions list --service astraea --region europe-west3
+gcloud run revisions delete REVISION_NAME --region europe-west3   # for each one except the first (current) line
+```
+
+For extra safety, change the values that were visible there afterwards (a new Groq or NASA key, a new session
+secret via `neo-api --hash-password`, which signs everyone out once), then run the script again.
 
 ## Updating the deployment
 
