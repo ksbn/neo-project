@@ -135,10 +135,12 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class McpConfig:
-    """The MCP endpoint (ADR 0010). ``token_sha256`` None: no token (local development only)."""
+    """The MCP endpoint (ADR 0010). ``token_sha256`` None: no static token. ``public_url`` set: agents may also
+    connect with OAuth (ADR 0013), approved by the operator; it is the app's public https address."""
 
     token_sha256: str | None = field(default=None, repr=False)
     read_only: bool = False
+    public_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -276,10 +278,20 @@ class Settings:
         if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ConfigError("MCP_TOKEN_SHA256 must be 64 hex characters (create it with `neo-mcp --new-token`)")
         private = _flag(env, "AUTH_REQUIRED", False) or bool(env.get("AUTH_PASSWORD_HASH"))
-        if digest is None and private:
+        public_url = None
+        if _flag(env, "MCP_OAUTH", False):
+            public_url = env.get("MCP_PUBLIC_URL", "").rstrip("/")
+            local = re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:\d+)?", public_url)
+            if not (re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", public_url) or local):
+                raise ConfigError("MCP_OAUTH needs MCP_PUBLIC_URL, the app's address, e.g. "
+                                  "https://astraea-....run.app (no path)")
+            if not env.get("AUTH_PASSWORD_HASH"):
+                raise ConfigError("MCP_OAUTH needs the operator login (AUTH_PASSWORD_HASH): the operator approves "
+                                  "each agent")
+        if digest is None and public_url is None and private:
             raise ConfigError("MCP_ENABLED with the operator login needs MCP_TOKEN_SHA256 "
-                              "(create it with `neo-mcp --new-token`)")
-        return McpConfig(digest, _flag(env, "MCP_READ_ONLY", False))
+                              "(create it with `neo-mcp --new-token`) or MCP_OAUTH")
+        return McpConfig(digest, _flag(env, "MCP_READ_ONLY", False), public_url)
 
     def forwarded_allow_ips(self) -> str:
         """Proxies whose X-Forwarded-For is trusted (FORWARDED_ALLOW_IPS; "*" behind Cloud Run)."""

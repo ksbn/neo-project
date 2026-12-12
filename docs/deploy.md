@@ -175,6 +175,28 @@ It has its own token, separate from the operator login, and opens nothing else.
 To revoke access, create a new token and redeploy with its digest; the old token stops working. To switch it off,
 set `MCP_ENABLED` to `"false"` and redeploy.
 
+**ChatGPT and claude.ai (OAuth, [ADR 0013](adr/0013-oauth-for-the-mcp-endpoint.md))**: these accept no fixed
+token, so the app can also let agents sign in with OAuth; you approve each one, signed in as the operator.
+
+1. In `deploy/cloudrun.env.yaml`, next to the settings above (the token can stay, for Claude Code and Cursor):
+
+   ```yaml
+   MCP_OAUTH: "true"
+   MCP_PUBLIC_URL: "https://astraea-....run.app"   # the service URL, without a path
+   ```
+
+   and run `scripts/deploy_cloud_run.sh`.
+2. **claude.ai**: Settings → Connectors → Add custom connector → URL `https://astraea-....run.app/mcp`.
+   **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode on, then Create → the same URL, with
+   OAuth as the authentication.
+3. The agent opens an ASTRAEA page: sign in as the operator (not the demo account, which can't approve) and
+   choose **Allow**. The page names the agent and what it will be able to do.
+4. Check: ask it "What's the situation in ASTRAEA?".
+
+Access tokens last an hour and renew themselves for up to 30 days of non-use. `neo-mcp --agents` (with the cloud's
+database values in your environment) lists the connected agents; `neo-mcp --forget-agent ID` removes one, and
+it must be approved again. Changing `AUTH_SESSION_SECRET` ends every agent's access tokens at once.
+
 ## 8. Automatic deploys from GitHub (ADR 0011)
 
 Once this is set up, merging into `main` deploys by itself after CI passes: migrations, then a new revision with

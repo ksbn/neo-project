@@ -4,6 +4,7 @@ The client starts it as a subprocess and talks over stdin/stdout, so nothing els
 to stderr. It reads the same settings as ``neo-api`` (``.env``: the database, the LLM provider, thresholds).
 
 ``neo-mcp --new-token`` prints a token for the HTTP endpoint (/mcp in ``neo-api``) and the digest to configure.
+``neo-mcp --agents`` lists the agents connected with OAuth (ADR 0013); ``--forget-agent ID`` removes one.
 """
 
 from __future__ import annotations
@@ -19,7 +20,13 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
     parser.add_argument("--read-only", action="store_true", help="Offer only the read tools.")
     parser.add_argument("--new-token", action="store_true",
                         help="Print a new token for the HTTP endpoint and its MCP_TOKEN_SHA256, then exit.")
+    parser.add_argument("--agents", action="store_true", help="List the agents connected with OAuth, then exit.")
+    parser.add_argument("--forget-agent", metavar="CLIENT_ID",
+                        help="Remove an OAuth agent and its tokens (it must be approved again), then exit.")
     args = parser.parse_args(argv)
+    if args.agents or args.forget_agent:
+        manage_agents(args.forget_agent)
+        return
     if args.new_token:
         from planetary_defense.mcp_server.http import new_token
 
@@ -81,3 +88,26 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
             from planetary_defense.infrastructure import telemetry as otel
 
             otel.shutdown(providers)
+
+
+def manage_agents(forget: str | None) -> None:  # pragma: no cover - wiring over OAuthStore, which is tested
+    """List the OAuth agents, or remove one, in the database from the settings (.env, or the cloud's values)."""
+    from planetary_defense.config import Settings
+    from planetary_defense.domain.errors import ConfigError
+    from planetary_defense.infrastructure.db import connect
+    from planetary_defense.mcp_server.oauth import OAuthStore
+
+    try:
+        db = Settings.load().db()
+    except ConfigError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
+    store = OAuthStore(lambda: connect(db, application_name="neo-mcp"))
+    if forget:
+        print("Removed; it must be approved again to connect." if store.forget_client(forget)
+              else "No agent with that ID.")
+        return
+    agents = store.clients()
+    if not agents:
+        print("No agents have connected with OAuth.")
+    for client_id, name, live in agents:
+        print(f"{client_id}  {name or '(unnamed)'}  {'connected' if live else 'not connected'}")

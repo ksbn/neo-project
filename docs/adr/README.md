@@ -17,3 +17,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0010](0010-mcp-server-for-llm-agents.md) | An MCP server for LLM agents | Accepted |
 | [0011](0011-continuous-deployment.md) | Continuous deployment from GitHub Actions to Cloud Run | Accepted |
 | [0012](0012-secrets-in-secret-manager.md) | The deployment's secrets in Google Secret Manager | Accepted |
+| [0013](0013-oauth-for-the-mcp-endpoint.md) | OAuth for the MCP endpoint | Accepted |

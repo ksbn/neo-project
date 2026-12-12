@@ -60,10 +60,14 @@ class BearerTokenGate:
         await send({"type": "http.response.body", "body": body})
 
 
-def http_app(server: MCPServer, token_sha256: str | None) -> Any:
-    """The ASGI app serving ``server`` at :data:`PATH`; call ``server.session_manager.run()`` in the lifespan."""
-    security = (TransportSecuritySettings(enable_dns_rebinding_protection=False) if token_sha256
+def http_app(server: MCPServer, token_sha256: str | None, *, oauth: bool = False) -> Any:
+    """The ASGI app serving ``server`` at :data:`PATH`; call ``server.session_manager.run()`` in the lifespan.
+
+    ``oauth``: the server has an OAuth provider (ADR 0013), which then checks every token, the static one
+    included, and also serves the OAuth endpoints; no :class:`BearerTokenGate` in front.
+    """
+    security = (TransportSecuritySettings(enable_dns_rebinding_protection=False) if token_sha256 or oauth
                 else None)  # None: the SDK allows localhost hosts only
     app = server.streamable_http_app(streamable_http_path=PATH, stateless_http=True, json_response=True,
                                      transport_security=security)
-    return BearerTokenGate(app, token_sha256) if token_sha256 else app
+    return BearerTokenGate(app, token_sha256) if token_sha256 and not oauth else app
