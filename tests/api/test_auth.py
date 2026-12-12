@@ -318,9 +318,39 @@ def test_demo_settings(written):
 @pytest.mark.parametrize(("extra", "match"), [
     ({"AUTH_DEMO_PASSWORD_HASH": "visitors"}, "AUTH_DEMO_PASSWORD_HASH is not a hash"),
     ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_USERNAME": "operator"}, "must differ"),
-    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "next friday"}, "like 31/01/2027"),
-    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "11/30/2026"}, "like 31/01/2027"),
+    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "next friday"}, "like 01/03/2027"),
+    ({"AUTH_DEMO_PASSWORD_HASH": DEMO_HASH, "AUTH_DEMO_UNTIL": "11/30/2026"}, "like 01/03/2027"),
 ])
 def test_bad_demo_settings_are_config_errors(extra, match):
     with pytest.raises(ConfigError, match=match):
         Settings({"AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET, **extra}).auth()
+
+
+def test_the_demo_runs_the_analyst_a_few_times_an_hour_and_the_operator_is_unlimited(seeded, clock):
+    config = AuthConfig("operator", HASH, SECRET, cookie_secure=False, demo_username="demo",
+                        demo_password_hash=DEMO_HASH, demo_until=DEMO_LAST_DAY, demo_analyses_per_hour=2)
+    app = private_app(seeded, clock, config)
+    visitor = ContractClient(TestClient(app, raise_server_exceptions=False))
+    other_visitor = ContractClient(TestClient(app, raise_server_exceptions=False))
+    operator = ContractClient(TestClient(app, raise_server_exceptions=False))
+    sign_in(visitor, DEMO_PASSWORD, "demo")
+    sign_in(other_visitor, DEMO_PASSWORD, "demo")
+    sign_in(operator)
+
+    assert visitor.post("/watchlist-proposals/analyze", json={}).status_code == 200
+    assert visitor.post("/watchlist-proposals/analyze", json={}).status_code == 200
+    r = other_visitor.post("/watchlist-proposals/analyze", json={})  # shared by every demo visitor
+    assert r.status_code == 429 and r.json()["code"] == "RATE_LIMITED"
+    assert r.json()["message"] == "The demo can run the analysis 2 times an hour; try again in 30 minutes."
+    assert r.headers["Retry-After"] == "1800"
+    for _ in range(3):
+        assert operator.post("/watchlist-proposals/analyze", json={}).status_code == 200
+    assert visitor.get("/watchlist-proposals").status_code == 200  # reading is never limited by it
+
+
+@pytest.mark.parametrize("value", ["0", "61", "a few"])
+def test_the_demo_analysis_limit_is_checked(value):
+    env = {"AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET, "AUTH_DEMO_PASSWORD_HASH": DEMO_HASH,
+           "AUTH_DEMO_ANALYSES_PER_HOUR": value}
+    with pytest.raises(ConfigError, match="AUTH_DEMO_ANALYSES_PER_HOUR"):
+        Settings(env).auth()

@@ -217,9 +217,12 @@ choose. Your own login is unaffected by it.
    ```yaml
    AUTH_DEMO_USERNAME: "demo"
    AUTH_DEMO_PASSWORD_HASH: "scrypt:16384:8:1:..."
-   AUTH_DEMO_UNTIL: "31/12/2026"
+   AUTH_DEMO_UNTIL: "01/03/2027"
    ```
 3. Apply it: `scripts/deploy_cloud_run.sh` (from an up-to-date `main`).
+
+Demo visitors together can run the analyst 3 times an hour (`AUTH_DEMO_ANALYSES_PER_HOUR`, 1 to 60), since each
+run may use your Groq quota; then they're told when to try again. Your own login is never limited by it.
 
 Give visitors the address, `demo` and the password. After `AUTH_DEMO_UNTIL` the demo login says the access has
 ended, and open demo sessions stop at midnight UTC. To end it earlier, set an earlier day (or empty the hash) and

@@ -222,7 +222,7 @@ export class ProposalsPanel {
       else await this.load();
     } catch (err) {
       clear(this.result, el("div", { class: ["banner", "error"] }, err.message,
-        err.retryAfter ? ` Wait ${err.retryAfter} s.` : "", err.requestId ? el("div", { class: "muted mono" }, `request ${err.requestId}`) : null));
+        err.retryAfter && !/try again/i.test(err.message) ? ` Wait ${err.retryAfter} s.` : "", err.requestId ? el("div", { class: "muted mono" }, `request ${err.requestId}`) : null));
     } finally {
       btn.disabled = false;
       btn.textContent = "✦ Analyze";
