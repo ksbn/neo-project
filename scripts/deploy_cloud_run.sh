@@ -4,7 +4,9 @@
 #   scripts/deploy_cloud_run.sh                 # project from `gcloud config`, region europe-west3
 #   REGION=europe-west1 scripts/deploy_cloud_run.sh
 #
-# Settings come from deploy/cloudrun.env.yaml (git-ignored; copy deploy/cloudrun.env.example.yaml).
+# Settings come from deploy/cloudrun.env.yaml (git-ignored; copy deploy/cloudrun.env.example.yaml). The secret
+# ones (passwords, keys, hashes) go to Google Secret Manager first (scripts/cloud_run_secrets.py), and Cloud Run
+# reads them from there; the rest are plain settings. Run it from the project's venv (it needs PyYAML).
 # The service is reachable without Google sign-in (--allow-unauthenticated) because the app has its own
 # operator login, which the image makes mandatory (AUTH_REQUIRED=true).
 set -euo pipefail
@@ -43,10 +45,25 @@ if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
     exit 2
 fi
 
+PROJECT="$(gcloud config get-value project 2>/dev/null)"
+python3 -c "import yaml" 2>/dev/null || { echo "Run it from the venv: source venv/bin/activate" >&2; exit 2; }
+gcloud services enable secretmanager.googleapis.com --project "$PROJECT" --quiet
+RUNTIME_ACCOUNT="$(gcloud run services describe "$SERVICE" --region "$REGION" \
+    --format 'value(spec.template.spec.serviceAccountName)' 2>/dev/null || true)"
+if [ -z "$RUNTIME_ACCOUNT" ]; then  # a new service runs as the project's default compute account
+    RUNTIME_ACCOUNT="$(gcloud projects describe "$PROJECT" --format 'value(projectNumber)')-compute@developer.gserviceaccount.com"
+fi
+PLAIN_ENV="$(mktemp)"
+trap 'rm -f "$PLAIN_ENV"' EXIT
+echo "Secrets -> Secret Manager:"
+SECRETS="$(python3 scripts/cloud_run_secrets.py "$ENV_FILE" "$PLAIN_ENV" --project "$PROJECT" \
+    --runtime-account "$RUNTIME_ACCOUNT")"
+
 gcloud run deploy "$SERVICE" \
     --source . \
     --region "$REGION" \
-    --env-vars-file "$ENV_FILE" \
+    --env-vars-file "$PLAIN_ENV" \
+    --set-secrets "$SECRETS" \
     --allow-unauthenticated \
     --min-instances 0 \
     --max-instances 1 \
