@@ -48,4 +48,4 @@ revisions, push to the one image repository, and act as the app's runtime accoun
 * Migrations must stay backward compatible (old code keeps working on the migrated database), as before.
 * The image is rebuilt in the deploy job from the same commit and lock file CI tested; the Debian security
   updates applied during the build may be a few hours newer than the scanned image.
-* Moving the runtime secrets from environment variables to Secret Manager is still open.
+* The runtime secrets moved to Secret Manager in ADR 0012; the image-only deploys keep their references.
