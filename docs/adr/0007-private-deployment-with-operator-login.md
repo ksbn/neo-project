@@ -52,3 +52,10 @@ change: the session's `username` is `demo`. Alternatives considered: Google's Id
 needs a Google account added in advance, and it would also block the deploy smoke test and `/mcp`), and personal
 accounts (more to manage for a demo).
 
+
+## Update 2026-12-12: the demo's analyst runs are capped
+
+Each analysis may call the LLM on the operator's key, and the demo login is shared. So demo visitors together may
+start the analyst `AUTH_DEMO_ANALYSES_PER_HOUR` times an hour (default 3; a token bucket keyed by the account, in
+process, which is exact with `max-instances 1`). The next one gets `429 RATE_LIMITED` with when to try again; the
+operator is never limited by it. Reading, watching and deciding stay unlimited beyond the usual per-client limits.

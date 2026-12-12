@@ -234,6 +234,23 @@ def create_app(
     def limit_writes(request: Request) -> None:
         writes.check(client_of(request))
 
+    per_hour = auth.demo_analyses_per_hour if auth else 0
+    demo_analyses = RateLimiter(capacity=per_hour, per_second=per_hour / 3600) if auth and auth.demo_username else None
+
+    def limit_demo_analyses(request: Request) -> None:
+        """The shared demo account may run the analyst a few times an hour, all visitors together: each run can
+        spend the operator's LLM quota. The operator is never limited by it."""
+        session = getattr(request.state, "session", None)
+        if demo_analyses is None or session is None or auth is None or session.username != auth.demo_username:
+            return
+        try:
+            demo_analyses.check("demo")
+        except ApiError as exc:
+            minutes = max(1, -(-int(exc.headers.get("Retry-After", "60")) // 60))
+            raise ApiError(429, "RATE_LIMITED",
+                           f"The demo can run the analysis {per_hour} times an hour; try again in {minutes} "
+                           f"minute{'' if minutes == 1 else 's'}.", headers=exc.headers) from None
+
     async def raw_body(request: Request) -> bytes:
         return await request.body()
 
@@ -358,7 +375,8 @@ def create_app(
                                         pagination=Pagination.of(total, limit, offset))
         return JSONResponse(body.model_dump(mode="json"))
 
-    @app.post(f"{PREFIX}/watchlist-proposals/analyze", dependencies=[Depends(limit_writes)])
+    @app.post(f"{PREFIX}/watchlist-proposals/analyze", dependencies=[Depends(limit_writes),
+                                                                    Depends(limit_demo_analyses)])
     def analyze_watchlist_candidates(
         svc: Annotated[WatchlistAnalyst, Depends(analyst)],
         body: Annotated[bytes, Depends(raw_body)],
