@@ -589,6 +589,17 @@ html.has-video .horizon, html.has-poster .horizon { display: none; }
 .login-card .btn.primary { justify-self: stretch; padding: 10px 16px; }
 .login-card a.btn { text-align: center; text-decoration: none; }
 .muted.small { font-size: 0.78rem; }
+/* ---------------------------------------------------------------- the sign-in page's sky
+   deep-space.svg is drawn by scripts/make_deep_space.py (no photo: nothing to license). It drifts very slowly;
+   a soft shade behind the card keeps the text readable over the bright core. */
+.deep-space { position: fixed; inset: -4%; z-index: -2; pointer-events: none;
+              background: #04030b url("deep-space.svg") center / cover no-repeat;
+              animation: space-drift 90s ease-in-out infinite alternate; }
+.deep-space::after { content: ""; position: absolute; inset: 0;
+                     background: radial-gradient(ellipse 38% 48% at 50% 50%, rgba(3, 2, 10, 0.5), rgba(3, 2, 10, 0) 72%); }
+@keyframes space-drift { to { transform: scale(1.05) translate3d(-1.2%, 0.6%, 0); } }
+@media (prefers-reduced-motion: reduce) { .deep-space { animation: none; } }
+
 /* ---------------------------------------------------------------- who has access (admin.html, ADR 0014) */
 .admin-wrap { max-width: 860px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
 .admin-wrap header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
