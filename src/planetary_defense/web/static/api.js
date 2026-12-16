@@ -50,13 +50,12 @@ export async function request(path, { method = "GET", params, body, headers = {}
   return { data, status: res.status, headers: res.headers };
 }
 
-/** The login page (ADR 0007), coming back to this page afterwards. */
+/** The login page (ADR 0014), coming back to this page afterwards. */
 export function toLogin() {
   location.assign(`/login.html?next=${encodeURIComponent(location.pathname + location.search)}`);
 }
 
 export const api = {
-  login: (body, opts) => request("/auth/login", { ...opts, method: "POST", body }),
   logout: (opts) => request("/auth/logout", { ...opts, method: "POST" }),
   session: (opts) => request("/auth/session", opts),
   summary: (opts) => request("/summary", opts),
@@ -71,4 +70,9 @@ export const api = {
   approve: (id, body, idempotencyKey, opts) =>
     request(`/watchlist-proposals/${encodeURIComponent(id)}/approve`, { ...opts, method: "POST", body, headers: { "Idempotency-Key": idempotencyKey } }),
   reject: (id, opts) => request(`/watchlist-proposals/${encodeURIComponent(id)}/reject`, { ...opts, method: "POST" }),
+  // Who has access (admins only, ADR 0014).
+  users: (opts) => request("/users", opts),
+  addUser: (body, opts) => request("/users", { ...opts, method: "POST", body }),
+  changeUser: (id, body, opts) => request(`/users/${encodeURIComponent(id)}`, { ...opts, method: "PATCH", body }),
+  removeUser: (id, opts) => request(`/users/${encodeURIComponent(id)}`, { ...opts, method: "DELETE" }),
 };

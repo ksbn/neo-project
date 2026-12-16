@@ -79,6 +79,14 @@ class IdempotencyKeyReused(NeoError):
     """An idempotency key was sent again with a different request body."""
 
 
+class UserExists(NeoError):
+    """An account with this email is already on the allow-list."""
+
+
+class ProtectedUser(NeoError):
+    """The change would lock the admins out: the first admin (AUTH_ADMIN_EMAIL) and yourself stay active admins."""
+
+
 class InvalidTransition(NeoError):
     """The requested change is not allowed from the current state (e.g. approving a rejected proposal)."""
 

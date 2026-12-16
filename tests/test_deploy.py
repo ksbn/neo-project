@@ -1,4 +1,4 @@
-"""The deployment kit (docs/deploy.md, ADR 0007): properties that keep the deployed app private and safe."""
+"""The deployment kit (docs/deploy.md, ADR 0014): properties that keep the deployed app private and safe."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ def read(path: str) -> str:
     return (ROOT / path).read_text()
 
 
-def test_the_image_always_needs_the_login_and_does_not_run_as_root():
+def test_the_image_always_needs_sign_in_and_does_not_run_as_root():
     dockerfile = read("Dockerfile")
-    assert "AUTH_REQUIRED=true" in dockerfile          # fails closed without AUTH_PASSWORD_HASH
+    assert "AUTH_REQUIRED=true" in dockerfile          # fails closed without the Google sign-in settings
     assert re.search(r"^USER astraea$", dockerfile, re.M)
     assert '--host 0.0.0.0 --port \\"${PORT}\\"' in dockerfile and "FORWARDED_ALLOW_IPS=*" in dockerfile
 
@@ -32,9 +32,10 @@ def test_secrets_never_reach_the_image_or_git():
 
 def test_the_settings_template_holds_no_secrets():
     template = yaml.safe_load(read("deploy/cloudrun.env.example.yaml"))
-    for key in ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET",
-                "AUTH_DEMO_PASSWORD_HASH"):
+    for key in ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "AUTH_SESSION_SECRET", "AUTH_GOOGLE_CLIENT_SECRET",
+                "AUTH_ADMIN_EMAIL"):
         assert template[key] == "", key
+    assert not any(key == "AUTH_PASSWORD_HASH" or key.startswith("AUTH_DEMO_") for key in template)  # ADR 0014
     assert template["DB_SSLMODE"] == "require"
 
 
@@ -42,7 +43,7 @@ def test_the_deploy_script_keeps_cost_and_exposure_bounded():
     script = read("scripts/deploy_cloud_run.sh")
     for flag in ("--min-instances 0", "--max-instances 1", "--env-vars-file", "--allow-unauthenticated"):
         assert flag in script, flag
-    assert "AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET" in script  # refuses to deploy with empty login values
+    assert "DB_PASSWORD|AUTH_SESSION_SECRET|AUTH_GOOGLE_CLIENT_ID" in script  # refuses empty sign-in values
     assert "^DB_HOST: *\"ep-example-" in script  # nor with the template's example database host
 
 

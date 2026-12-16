@@ -536,12 +536,13 @@ $("#dock-watch").addEventListener("click", () => {
 });
 
 startBackground();
-// Signed in on a private deployment (ADR 0007): show who, and a way out.
+// Signed in on a private deployment (ADR 0014): show who, a way out, and the user list for admins.
 api.session().then(({ data }) => {
   if (!data.auth_enabled) return;
   const out = $("#sign-out");
   out.hidden = false;
-  out.title = `Signed in as ${data.username}`;
+  out.title = `Signed in as ${data.email}`;
+  $("#admin-link").hidden = data.role !== "admin";
   out.addEventListener("click", () => api.logout().finally(() => location.assign("/login.html")));
 }).catch(() => {});
 readUrl();

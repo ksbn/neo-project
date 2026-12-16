@@ -38,7 +38,9 @@ DECISIONS = meter.create_counter(
     "astraea.proposal.decisions", unit="{decision}",
     description="Operator decisions on proposals, by decision (approve/reject) and result")
 LOGINS = meter.create_counter(
-    "astraea.auth.logins", unit="{attempt}", description="Sign-in attempts, by outcome (success, invalid, limited)")
+    "astraea.auth.logins", unit="{attempt}",
+    description="Google sign-ins, by outcome (success, not_invited, inactive, cancelled, expired, failed, limited); "
+                "successes also by role (account: admin or user)")
 MCP_TOOL_CALLS = meter.create_counter(
     "astraea.mcp.tool_calls", unit="{call}",
     description="MCP tool calls by tool and outcome: ok or the error code (ADR 0010)")

@@ -233,11 +233,11 @@ unreadable; the daily job never fails because of the analyst.
 
 ### 8. Private deployment (Cloud Run + Neon + GitHub Actions)
 
-The dashboard and API run on Google Cloud Run behind a single operator login ([ADR 0007](docs/adr/0007-private-deployment-with-operator-login.md)),
+The dashboard and API run on Google Cloud Run behind sign-in with Google for an allow-list of users, managed by admins on the Users page ([ADR 0014](docs/adr/0014-google-sign-in-with-an-allow-list.md)),
 the data in Neon, and the pipeline plus the Watchlist Analyst on a GitHub Actions schedule. Step by step,
 including what to create in each console: **[docs/deploy.md](docs/deploy.md)**. The pieces: `Dockerfile`,
 `scripts/deploy_cloud_run.sh` (settings in the git-ignored `deploy/cloudrun.env.yaml`),
-`scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --hash-password` for the login.
+`scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --new-session-secret` for the sign-in.
 
 ### 9. Observability: OpenTelemetry and a local Grafana
 
@@ -298,7 +298,7 @@ Claude Desktop (`claude_desktop_config.json`), Cursor (`.cursor/mcp.json`) and V
 {"mcpServers": {"astraea": {"command": "/path/to/neo-project/venv/bin/neo-mcp", "args": ["--read-only"]}}}
 ```
 
-**Remote (HTTP):** `neo-api` serves it at `/mcp` when `MCP_ENABLED=true`. With the operator login it needs a token:
+**Remote (HTTP):** `neo-api` serves it at `/mcp` when `MCP_ENABLED=true`. With sign-in configured it needs a token (or OAuth):
 `neo-mcp --new-token` prints the token (for the client) and `MCP_TOKEN_SHA256` (for the server). For the deployed
 app see [docs/deploy.md](docs/deploy.md), step 7.
 
@@ -308,7 +308,7 @@ claude mcp add --transport http astraea https://YOUR-APP.run.app/mcp --header "A
 
 **ChatGPT and claude.ai** connect with OAuth ([ADR 0013](docs/adr/0013-oauth-for-the-mcp-endpoint.md)), with
 `MCP_OAUTH=true` and `MCP_PUBLIC_URL`: add `https://YOUR-APP.run.app/mcp` as a connector, and the first time a page
-of ASTRAEA asks you, signed in as the operator, to allow it. `neo-mcp --agents` lists the connected agents and
+of ASTRAEA asks you, signed in as an admin, to allow it. `neo-mcp --agents` lists the connected agents and
 `neo-mcp --forget-agent ID` removes one. The static token keeps working next to it.
 
 ### Two tiers of data

@@ -3,9 +3,9 @@
 The MCP SDK implements the protocol (discovery documents, Dynamic Client Registration, /authorize, /token with
 PKCE, /revoke, and the 401 that points agents to all of it); this module is the part only ASTRAEA can supply:
 
-* **Who may approve an agent**: the operator, signed in to the dashboard. ``/authorize`` sends the browser to
-  ``/oauth/consent`` (in the API, behind the login); the operator sees which agent asks and allows or denies.
-  The demo account can't.
+* **Who may approve an agent**: an admin, signed in to the dashboard with Google (ADR 0014). ``/authorize`` sends
+  the browser to ``/oauth/consent`` (in the API, behind the sign-in); the admin sees which agent asks and allows or
+  denies. Other users can't (yet).
 * **Storage** (``mcp_oauth_clients``, ``mcp_oauth_grants``): registered agents, one-time codes (5 minutes) and
   refresh tokens (30 days, rotated on use), the codes and tokens only as SHA-256 hashes.
 * **Access tokens**: signed (HMAC-SHA256 with a key derived from ``AUTH_SESSION_SECRET``) and not stored,
@@ -172,7 +172,7 @@ class OAuthStore:
 
 @dataclass(frozen=True)
 class PendingConsent:
-    """An authorization request waiting for the operator, carried signed through the consent page."""
+    """An authorization request waiting for an admin, carried signed through the consent page."""
 
     client_id: str
     client_name: str
@@ -213,10 +213,10 @@ class AstraeaOAuthProvider:
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not await anyio.to_thread.run_sync(self.store.add_client, client_info, self._clock()):
             raise RegistrationError("invalid_client_metadata",
-                                    "Too many agents are registered; the operator must remove some first.")
+                                    "Too many agents are registered; an admin must remove some first.")
         logger.info("MCP agent registered: %s (%s)", client_info.client_name or "unnamed", client_info.client_id)
 
-    # ----------------------------------------------------------- authorization: the operator decides
+    # ----------------------------------------------------------- authorization: an admin decides
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         pending = {"client_id": client.client_id or "", "client_name": client.client_name or "",
@@ -239,11 +239,11 @@ class AstraeaOAuthProvider:
             return None
 
     async def decide(self, pending: PendingConsent, allow: bool, subject: str) -> str:
-        """Where to send the browser after the operator's answer: back to the agent with a code, or a refusal."""
+        """Where to send the browser after the admin's answer: back to the agent with a code, or a refusal."""
         if not allow:
-            logger.info("Operator denied MCP agent %s", pending.client_id)
+            logger.info("Admin denied MCP agent %s", pending.client_id)
             return construct_redirect_uri(pending.redirect_uri, error="access_denied",
-                                          error_description="The operator denied access.", state=pending.state)
+                                          error_description="Access was denied.", state=pending.state)
         code = secrets.token_urlsafe(32)
         data = {"scopes": pending.scopes, "code_challenge": pending.code_challenge,
                 "redirect_uri": pending.redirect_uri,
@@ -251,7 +251,7 @@ class AstraeaOAuthProvider:
                 "resource": pending.resource, "subject": subject}
         await anyio.to_thread.run_sync(self.store.put, "code", code, pending.client_id, data,
                                        self._clock() + CODE_TTL_S)
-        logger.info("Operator %s allowed MCP agent %s (%s)", subject, pending.client_name or "unnamed",
+        logger.info("Admin %s allowed MCP agent %s (%s)", subject, pending.client_name or "unnamed",
                     pending.client_id)
         return construct_redirect_uri(pending.redirect_uri, code=code, state=pending.state)
 
@@ -324,14 +324,14 @@ class AstraeaOAuthProvider:
 
 # --------------------------------------------------------------------------- the consent page
 
-CONSENT_HEADERS: Final = {  # never framed (a click can't be tricked out of the operator), never cached
+CONSENT_HEADERS: Final = {  # never framed (a click can't be tricked out of an admin), never cached
     "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'",
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def consent_html(pending: PendingConsent | None, *, request: str = "", operator: str = "", read_only: bool = False,
                  message: str = "") -> str:
-    """The page where the operator allows or denies an agent; with ``pending`` None, just ``message``."""
+    """The page where an admin allows or denies an agent; with ``pending`` None, just ``message``."""
     from html import escape
     from urllib.parse import urlsplit
 

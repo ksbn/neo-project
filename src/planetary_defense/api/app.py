@@ -27,6 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 
@@ -37,7 +38,6 @@ from planetary_defense.api.schemas import (
     AnalyzeRequestIn,
     ApprovalRequestIn,
     ErrorDetail,
-    LoginRequestIn,
     NeoId,
     ObjectDetailOut,
     ObjectPage,
@@ -48,6 +48,10 @@ from planetary_defense.api.schemas import (
     SkippedOut,
     SummaryOut,
     TrajectoryOut,
+    UserIn,
+    UserListOut,
+    UserOut,
+    UserPatchIn,
     WatchlistEntryCreate,
     WatchlistEntryOut,
     WatchlistPageOut,
@@ -65,9 +69,11 @@ from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, Wat
 from planetary_defense.domain.errors import NeoError
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria, ProposalStatus
+from planetary_defense.domain.users import normalize_email
 from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
 from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
+from planetary_defense.infrastructure.user_repository import UserRepository
 from planetary_defense.web.viewport.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
 
 logger = logging.getLogger(__name__)
@@ -81,9 +87,10 @@ _REQUEST_ID: Final = re.compile(r"^[A-Za-z0-9_.-]{8,64}$")
 
 ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
 
-#: Reachable without a session when the login is on: the login page, what it loads, and signing in or out.
+#: Reachable without a session when sign-in is on: the login page, what it loads, and signing in or out.
 OPEN_PATHS: Final = frozenset({"/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css",
-                               f"{PREFIX}/auth/login", f"{PREFIX}/auth/logout", "/livez", "/readyz"})
+                               sessions.SIGNIN_PATH, sessions.CALLBACK_PATH, f"{PREFIX}/auth/logout", "/livez",
+                               "/readyz"})
 
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);
 #: without it they guess a freshness lifetime and keep serving a stale app.css after an update.
@@ -118,14 +125,16 @@ def create_app(
     login_limiter: RateLimiter | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     mcp: McpConfig | None = None,
+    google_tokens: sessions.GoogleTokens = sessions.exchange_code,
 ) -> FastAPI:
     """``open_orbit_source``: where trajectories fetch an orbit missing from the cache (NASA); None = cache only.
 
     ``llm``: the free provider the Watchlist Analyst's investigation agent runs on (ADR 0005); None = rule-based
     proposals only (``llm_missing_reason`` says why in every analysis result).
 
-    ``auth``: the operator login (ADR 0007); None = no sign-in (local development). With it, every API call
-    needs the session cookie (401 otherwise) and every page redirects to /login.html until signed in.
+    ``auth``: sign-in with Google for the people on the allow-list (ADR 0014); None = no sign-in (local
+    development). With it, every API call needs the session cookie (401 otherwise) and every page redirects to
+    /login.html until signed in. ``google_tokens`` exchanges Google's code for ID token claims (tests fake it).
 
     ``mcp``: also serve the MCP server for LLM agents at /mcp (ADR 0010); it has its own bearer token instead
     of the session cookie.
@@ -144,11 +153,11 @@ def create_app(
 
         if mcp.public_url is not None:
             if auth is None:  # Settings.mcp() refuses this; a direct caller gets a clear error too
-                raise ValueError("OAuth for /mcp needs the operator login: the operator approves each agent")
+                raise ValueError("OAuth for /mcp needs sign-in: an admin approves each agent")
             from planetary_defense.mcp_server.oauth import AstraeaOAuthProvider, OAuthStore
 
             oauth = AstraeaOAuthProvider(OAuthStore(open_connection), public_url=mcp.public_url,
-                                         session_secret=auth.session_secret, operator=auth.username,
+                                         session_secret=auth.session_secret, operator="admin",
                                          static_token_sha256=mcp.token_sha256)
         mcp_server = build_server(Backend(open_connection, today=today, clock=clock, thresholds=thresholds, llm=llm,
                                           llm_missing_reason=llm_missing_reason), allow_writes=not mcp.read_only,
@@ -174,13 +183,31 @@ def create_app(
 
     # ------------------------------------------------------------ plumbing
 
+    def load_session(token: str) -> sessions.Session | None:
+        """The signed-in user of a cookie, if the token is valid and the user still exists and is active."""
+        assert auth is not None
+        found = sessions.read(auth, token, clock())
+        if found is None:
+            return None
+        user_id, expires = found
+        with open_connection() as conn:
+            user = UserRepository(conn).get(user_id)
+        if user is None or not user.active:
+            return None
+        return sessions.Session(user.id, user.email, user.role, expires)
+
     # Declared first, so it runs inside request_id: even a 401 carries X-Request-ID.
     @app.middleware("http")
     async def require_session(request: Request, call_next: Callable[[Request], Any]) -> Response:
         mcp_call = request.url.path in mcp_paths  # its own bearer token, or OAuth's public endpoints
         if auth is None or request.url.path in OPEN_PATHS or mcp_call:
             return await call_next(request)
-        session = sessions.read(auth, request.cookies.get(sessions.COOKIE), clock())
+        cookie = request.cookies.get(sessions.COOKIE)
+        try:
+            session = await run_in_threadpool(load_session, cookie) if cookie else None
+        except NeoError as exc:  # the database is down: say so rather than "sign in"
+            logger.warning("Session check failed [%s]: %s", request.state.request_id, exc)
+            return error_response(request, from_domain(exc))
         if session is not None:
             request.state.session = session
             return await call_next(request)
@@ -249,22 +276,35 @@ def create_app(
     def limit_writes(request: Request) -> None:
         writes.check(client_of(request))
 
-    per_hour = auth.demo_analyses_per_hour if auth else 0
-    demo_analyses = RateLimiter(capacity=per_hour, per_second=per_hour / 3600) if auth and auth.demo_username else None
+    per_hour = auth.analyses_per_hour if auth else 0
+    analyses = RateLimiter(capacity=per_hour, per_second=per_hour / 3600) if auth else None
 
-    def limit_demo_analyses(request: Request) -> None:
-        """The shared demo account may run the analyst a few times an hour, all visitors together: each run can
-        spend the operator's LLM quota. The operator is never limited by it."""
+    def limit_analyses(request: Request) -> None:
+        """Each user may run the analyst a few times an hour: each run can spend the LLM quota. Admins aren't
+        limited by it."""
         session = getattr(request.state, "session", None)
-        if demo_analyses is None or session is None or auth is None or session.username != auth.demo_username:
+        if analyses is None or session is None or session.is_admin:
             return
         try:
-            demo_analyses.check("demo")
+            analyses.check(session.user_id)
         except ApiError as exc:
             minutes = max(1, -(-int(exc.headers.get("Retry-After", "60")) // 60))
             raise ApiError(429, "RATE_LIMITED",
-                           f"The demo can run the analysis {per_hour} times an hour; try again in {minutes} "
+                           f"You can run the analysis {per_hour} times an hour; try again in {minutes} "
                            f"minute{'' if minutes == 1 else 's'}.", headers=exc.headers) from None
+
+    def users() -> Iterator[UserRepository]:
+        with open_connection() as conn:
+            yield UserRepository(conn, admin_email=auth.admin_email if auth else None)
+
+    def admin_only(request: Request) -> str | None:
+        """The acting admin's user ID (None without sign-in, local development); 403 for everyone else."""
+        if auth is None:
+            return None
+        session = getattr(request.state, "session", None)
+        if session is None or not session.is_admin:
+            raise ApiError(403, "FORBIDDEN", "Only an admin can manage who has access.")
+        return session.user_id
 
     async def raw_body(request: Request) -> bytes:
         return await request.body()
@@ -391,7 +431,7 @@ def create_app(
         return JSONResponse(body.model_dump(mode="json"))
 
     @app.post(f"{PREFIX}/watchlist-proposals/analyze", dependencies=[Depends(limit_writes),
-                                                                    Depends(limit_demo_analyses)])
+                                                                    Depends(limit_analyses)])
     def analyze_watchlist_candidates(
         svc: Annotated[WatchlistAnalyst, Depends(analyst)],
         body: Annotated[bytes, Depends(raw_body)],
@@ -443,39 +483,70 @@ def create_app(
         telemetry.DECISIONS.add(1, {"decision": "reject", "result": rejected.kind})
         return JSONResponse(WatchlistProposalOut.of(rejected).model_dump(mode="json"))
 
-    # ------------------------------------------------------------ the operator login (ADR 0007)
+    # ------------------------------------------------------------ sign-in with Google (ADR 0014)
 
-    @app.post(f"{PREFIX}/auth/login", status_code=204)
-    def login(request: Request, body: Annotated[bytes, Depends(raw_body)]) -> Response:
-        try:
-            payload = LoginRequestIn.model_validate_json(body or b"")
-        except ValidationError as exc:
-            raise classify(exc.errors(), body=True) from exc
+    no_store = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+    @app.get(sessions.SIGNIN_PATH, include_in_schema=False, dependencies=[Depends(limit_reads)])
+    def google_sign_in(next_path: Annotated[str | None, Query(alias="next", max_length=2048)] = None) -> Response:
+        if auth is None:
+            return RedirectResponse(sessions.safe_next(next_path), status_code=303)
+        url, attempt = sessions.start(auth, clock(), next_path)
+        response = RedirectResponse(url, status_code=303, headers=no_store)
+        # Lax, not Strict: it must come back on Google's redirect to the callback (a top-level GET).
+        response.set_cookie(sessions.SIGNIN_COOKIE, attempt, max_age=int(sessions.SIGNIN_TTL.total_seconds()),
+                            path=sessions.SIGNIN_PATH, httponly=True, secure=auth.cookie_secure, samesite="lax")
+        return response
+
+    @app.get(sessions.CALLBACK_PATH, include_in_schema=False)
+    def google_callback(
+        request: Request,
+        code: Annotated[str | None, Query(max_length=2048)] = None,
+        state: Annotated[str | None, Query(max_length=512)] = None,
+        error: Annotated[str | None, Query(max_length=256)] = None,
+    ) -> Response:
+        if auth is None:
+            return RedirectResponse("/", status_code=303)
+
+        def refused(reason: str) -> Response:
+            assert auth is not None
+            telemetry.LOGINS.add(1, {"outcome": reason})
+            response = RedirectResponse(f"/login.html?error={reason}", status_code=303, headers=no_store)
+            response.delete_cookie(sessions.SIGNIN_COOKIE, path=sessions.SIGNIN_PATH, httponly=True,
+                                   secure=auth.cookie_secure, samesite="lax")
+            return response
+
         try:
             logins.check(client_of(request))
         except ApiError:
-            telemetry.LOGINS.add(1, {"outcome": "limited"})
-            raise
-        response = Response(status_code=204)
-        if auth is None:
-            return response  # nothing to sign in to
-        account = sessions.check_credentials(auth, payload.username, payload.password)
-        if account is None:
-            telemetry.LOGINS.add(1, {"outcome": "invalid"})
-            raise ApiError(401, "INVALID_CREDENTIALS", "Wrong username or password.")
+            return refused("limited")
+        if error is not None:
+            return refused("cancelled" if error == "access_denied" else "failed")
         now = clock()
-        demo = account == auth.demo_username
-        ends = auth.ends_at(account)
-        if ends is not None and ends <= now:  # only said to someone who knows the demo password
-            telemetry.LOGINS.add(1, {"outcome": "ended"})
-            raise ApiError(401, "INVALID_CREDENTIALS",
-                           f"This demo access ended on {auth.demo_until:%d/%m/%Y}.")
-        token, session = sessions.issue(auth, now, account)
-        response.set_cookie(sessions.COOKIE, token, max_age=max(1, int((session.expires_at - now).total_seconds())),
+        attempt = sessions.resume(auth, request.cookies.get(sessions.SIGNIN_COOKIE), state, now)
+        if attempt is None or not code:
+            return refused("expired")
+        try:
+            subject, email = sessions.identity(auth, google_tokens(auth, code, attempt.verifier), attempt.nonce, now)
+        except sessions.SignInFailed as exc:
+            logger.warning("Google sign-in failed [%s]: %s", request.state.request_id, exc)
+            return refused("failed")
+        with open_connection() as conn:
+            user = UserRepository(conn, admin_email=auth.admin_email).sign_in(subject, email, now)
+        if user is None:  # no email in the log: this person isn't a user
+            logger.info("A Google account that isn't on the list tried to sign in [%s]", request.state.request_id)
+            return refused("not_invited")
+        if not user.active:
+            logger.info("Paused user %s tried to sign in [%s]", user.id, request.state.request_id)
+            return refused("inactive")
+        token, expires = sessions.issue(auth, now, user.id)
+        response = HTMLResponse(sessions.continue_page(attempt.next), headers=no_store)
+        response.set_cookie(sessions.COOKIE, token, max_age=max(1, int((expires - now).total_seconds())),
                             path="/", httponly=True, secure=auth.cookie_secure, samesite="strict")
-        telemetry.LOGINS.add(1, {"outcome": "success", "account": "demo" if demo else "operator"})
-        logger.info("%s %s signed in [%s]", "Demo account" if demo else "Operator", session.username,
-                    request.state.request_id)
+        response.delete_cookie(sessions.SIGNIN_COOKIE, path=sessions.SIGNIN_PATH, httponly=True,
+                               secure=auth.cookie_secure, samesite="lax")
+        telemetry.LOGINS.add(1, {"outcome": "success", "account": user.role})
+        logger.info("User %s signed in (%s) [%s]", user.id, user.role, request.state.request_id)
         return response
 
     @app.post(f"{PREFIX}/auth/logout", status_code=204, dependencies=[Depends(limit_writes)])
@@ -488,9 +559,61 @@ def create_app(
     @app.get(f"{PREFIX}/auth/session", dependencies=[Depends(limit_reads)])
     def get_session(request: Request) -> JSONResponse:
         session = getattr(request.state, "session", None)
-        body = SessionOut(auth_enabled=auth is not None, username=session.username if session else None,
+        body = SessionOut(auth_enabled=auth is not None, email=session.email if session else None,
+                          role=session.role if session else None,
                           expires_at=session.expires_at if session else None)
         return JSONResponse(body.model_dump(mode="json"))
+
+    # ------------------------------------------------------------ who has access (admins, ADR 0014)
+
+    @app.get(f"{PREFIX}/users", dependencies=[Depends(limit_reads), Depends(admin_only)])
+    def list_users(repo: Annotated[UserRepository, Depends(users)]) -> JSONResponse:
+        return JSONResponse(UserListOut(items=[UserOut.of(u) for u in repo.all()]).model_dump(mode="json"))
+
+    @app.post(f"{PREFIX}/users", status_code=201, dependencies=[Depends(limit_writes)])
+    def add_user(
+        repo: Annotated[UserRepository, Depends(users)],
+        acting: Annotated[str | None, Depends(admin_only)],
+        body: Annotated[bytes, Depends(raw_body)],
+    ) -> JSONResponse:
+        try:
+            payload = UserIn.model_validate_json(body or b"")
+        except ValidationError as exc:
+            raise classify(exc.errors(), body=True) from exc
+        email = normalize_email(payload.email)
+        if email is None:
+            raise ApiError(422, "VALIDATION_FAILED", "That is not an email address.",
+                           [ErrorDetail(field="body.email", reason="expected an address like name@example.org")])
+        user = repo.add(email, payload.role)
+        logger.info("Admin %s added user %s (%s)", acting, user.id, user.role)
+        return JSONResponse(UserOut.of(user).model_dump(mode="json"), status_code=201,
+                            headers={"Location": f"{PREFIX}/users/{user.id}"})
+
+    @app.patch(PREFIX + "/users/{user_id}", dependencies=[Depends(limit_writes)])
+    def change_user(
+        repo: Annotated[UserRepository, Depends(users)],
+        acting: Annotated[str | None, Depends(admin_only)],
+        user_id: Annotated[uuidlib.UUID, PathParam()],
+        body: Annotated[bytes, Depends(raw_body)],
+    ) -> JSONResponse:
+        try:
+            payload = UserPatchIn.model_validate_json(body or b"")
+        except ValidationError as exc:
+            raise classify(exc.errors(), body=True) from exc
+        user = repo.update(str(user_id), role=payload.role, active=payload.active, acting=acting)
+        logger.info("Admin %s changed user %s (%s, %s)", acting, user.id, user.role,
+                    "active" if user.active else "paused")
+        return JSONResponse(UserOut.of(user).model_dump(mode="json"))
+
+    @app.delete(PREFIX + "/users/{user_id}", status_code=204, dependencies=[Depends(limit_writes)])
+    def remove_user(
+        repo: Annotated[UserRepository, Depends(users)],
+        acting: Annotated[str | None, Depends(admin_only)],
+        user_id: Annotated[uuidlib.UUID, PathParam()],
+    ) -> Response:
+        repo.delete(str(user_id), acting=acting)
+        logger.info("Admin %s removed user %s", acting, user_id)
+        return Response(status_code=204)
 
     # ------------------------------------------------------------ approving an agent (MCP OAuth, ADR 0013)
 
@@ -502,24 +625,24 @@ def create_app(
         def consent_page(html: str, status: int = 200) -> HTMLResponse:
             return HTMLResponse(html, status_code=status, headers=CONSENT_HEADERS)
 
-        def operator_only(request: Request) -> HTMLResponse | None:
+        def admin_page_only(request: Request) -> HTMLResponse | None:
             session = getattr(request.state, "session", None)
-            if auth is not None and session is not None and session.username == auth.username:
+            if session is not None and session.is_admin:
                 return None
-            return consent_page(consent_html(None, message="Only the operator can connect agents. Sign out and "
-                                             "sign in as the operator to continue."), 403)
+            return consent_page(consent_html(None, message="Only an admin can connect agents for now. Sign in "
+                                             "with an admin account to continue."), 403)
 
         @app.get(CONSENT_PATH, include_in_schema=False, dependencies=[Depends(limit_reads)])
         def oauth_consent(request: Request,
                           pending_request: Annotated[str, Query(alias="request", max_length=4096)] = "") -> Response:
-            refused = operator_only(request)
+            refused = admin_page_only(request)
             if refused is not None:
                 return refused
             pending = oauth.pending(pending_request)
             if pending is None:
                 return consent_page(consent_html(None, message="This request has expired or is not valid. Start "
                                                  "connecting again from the agent."), 400)
-            return consent_page(consent_html(pending, request=pending_request, operator=auth.username if auth else "",
+            return consent_page(consent_html(pending, request=pending_request, operator=request.state.session.email,
                                              read_only=mcp is not None and mcp.read_only))
 
         @app.post(CONSENT_PATH, include_in_schema=False, dependencies=[Depends(limit_writes)])
@@ -527,7 +650,7 @@ def create_app(
             origin = request.headers.get("origin")
             if origin is not None and origin != oauth.public_url:
                 return consent_page(consent_html(None, message="This answer did not come from this page."), 403)
-            refused = operator_only(request)
+            refused = admin_page_only(request)
             if refused is not None:
                 return refused
             form = parse_qs(body.decode("utf-8", "replace"), max_num_fields=4)
@@ -537,7 +660,7 @@ def create_app(
                                                  "connecting again from the agent."), 400)
             allow = (form.get("decision") or [""])[0] == "allow"
             session = request.state.session
-            return RedirectResponse(await oauth.decide(pending, allow, session.username), status_code=303,
+            return RedirectResponse(await oauth.decide(pending, allow, session.user_id), status_code=303,
                                     headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------------------ contract and dashboard
@@ -588,19 +711,21 @@ def main() -> None:  # pragma: no cover - starts a server
     parser = argparse.ArgumentParser(description="Serve the ASTRAEA REST API and dashboard.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8010)
-    parser.add_argument("--hash-password", action="store_true",
-                        help="Ask for the operator password and print AUTH_PASSWORD_HASH and AUTH_SESSION_SECRET.")
-    parser.add_argument("--demo", action="store_true",
-                        help="With --hash-password: ask for the demo password and print AUTH_DEMO_PASSWORD_HASH.")
+    parser.add_argument("--new-session-secret", action="store_true",
+                        help="Print a new AUTH_SESSION_SECRET (signs the session cookies, ADR 0014).")
     args = parser.parse_args()
-    if args.hash_password:
-        print_login_settings(demo=args.demo)
+    if args.new_session_secret:
+        print(f"AUTH_SESSION_SECRET={sessions.new_session_secret()}")
         return
     settings = Settings.load()
     try:
         auth = settings.auth()
     except ConfigError as exc:
         raise SystemExit(f"Configuration error: {exc}") from None
+    leftovers = sorted(k for k in settings.env if k in {"AUTH_USERNAME", "AUTH_PASSWORD_HASH"}
+                       or k.startswith("AUTH_DEMO_"))
+    if leftovers:  # the password and demo logins are gone (ADR 0014); these settings do nothing now
+        print(f"Ignoring settings of the removed password login: {', '.join(leftovers)}")
 
     import atexit
 
@@ -669,20 +794,3 @@ def main() -> None:  # pragma: no cover - starts a server
                 host=args.host, port=args.port, proxy_headers=True,
                 forwarded_allow_ips=settings.forwarded_allow_ips())
 
-
-def print_login_settings(*, demo: bool = False) -> None:  # pragma: no cover - interactive
-    """``neo-api --hash-password``: the two settings a private deployment needs (ADR 0007); with ``--demo``, the
-    demo account's password hash (it shares the operator's session secret)."""
-    import getpass
-    import secrets
-
-    password = getpass.getpass("Demo password: " if demo else "Operator password: ")
-    if len(password) < 12:
-        raise SystemExit("Use at least 12 characters.")
-    if getpass.getpass("Again: ") != password:
-        raise SystemExit("The passwords differ.")
-    if demo:
-        print(f"AUTH_DEMO_PASSWORD_HASH={sessions.hash_password(password)}")
-        return
-    print(f"AUTH_PASSWORD_HASH={sessions.hash_password(password)}")
-    print(f"AUTH_SESSION_SECRET={secrets.token_urlsafe(48)}")

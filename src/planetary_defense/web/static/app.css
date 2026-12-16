@@ -587,6 +587,16 @@ html.has-video .horizon, html.has-poster .horizon { display: none; }
 .login-card p { margin: -6px 0 4px; }
 .login-card input { width: 100%; }
 .login-card .btn.primary { justify-self: stretch; padding: 10px 16px; }
+.login-card a.btn { text-align: center; text-decoration: none; }
+.muted.small { font-size: 0.78rem; }
+/* ---------------------------------------------------------------- who has access (admin.html, ADR 0014) */
+.admin-wrap { max-width: 860px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
+.admin-wrap header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.admin-wrap form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.admin-wrap form .field { flex: 1 1 240px; }
+table.users { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+table.users th, table.users td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+table.users td.actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* ---------------------------------------------------------------- update proposals (ADR 0008) */
 .kind-update { justify-self: start; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;

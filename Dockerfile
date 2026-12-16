@@ -1,5 +1,5 @@
 # The ASTRAEA API and dashboard (neo-api) for Google Cloud Run, or any container host (docs/deploy.md).
-# The login is mandatory in this image: AUTH_REQUIRED=true refuses to start without AUTH_PASSWORD_HASH.
+# Sign-in is mandatory in this image: AUTH_REQUIRED=true refuses to start without the Google sign-in settings.
 #
 # Reproducible: both base images are pinned by digest (Dependabot proposes updates), and the dependencies are
 # exactly the hash-checked versions in uv.lock, the ones CI tested.

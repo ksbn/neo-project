@@ -126,7 +126,7 @@ def test_mcp_is_off_unless_enabled_and_a_private_app_needs_a_token():
     assert Settings({"MCP_ENABLED": "true"}).mcp() == McpConfig(None, False)  # local development: no login
     on = Settings({"MCP_ENABLED": "true", "MCP_TOKEN_SHA256": digest.upper(), "MCP_READ_ONLY": "true"}).mcp()
     assert on == McpConfig(digest, True) and digest not in repr(on)
-    for private in ({"AUTH_REQUIRED": "true"}, {"AUTH_PASSWORD_HASH": "scrypt:1:2:3:4:5"}):
+    for private in ({"AUTH_REQUIRED": "true"}, {"AUTH_GOOGLE_CLIENT_ID": "x.apps.googleusercontent.com"}):
         with pytest.raises(ConfigError, match="needs MCP_TOKEN_SHA256"):
             Settings({"MCP_ENABLED": "true", **private}).mcp()
     with pytest.raises(ConfigError, match="64 hex"):

@@ -1214,7 +1214,7 @@
     },
     {
       "type": "row",
-      "title": "Sign-ins and agents (ADR 0007, 0010)",
+      "title": "Sign-ins and agents (ADR 0014, 0010)",
       "id": 28,
       "collapsed": false,
       "gridPos": {
@@ -1226,13 +1226,13 @@
     },
     {
       "type": "stat",
-      "title": "Operator sign-ins (since start)",
+      "title": "Admin sign-ins (since start)",
       "id": 29,
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "Successful sign-ins with the operator account.",
+      "description": "Successful Google sign-ins by admins.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -1245,7 +1245,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(last_over_time(astraea_auth_logins_total{outcome=\"success\",account=\"operator\"}[$__range]))",
+          "expr": "sum(last_over_time(astraea_auth_logins_total{outcome=\"success\",account=\"admin\"}[$__range]))",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -1282,13 +1282,13 @@
     },
     {
       "type": "stat",
-      "title": "Demo sign-ins (since start)",
+      "title": "User sign-ins (since start)",
       "id": 30,
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "Successful sign-ins with the shared demo account: how much the demo is used.",
+      "description": "Successful Google sign-ins by users who are not admins: how much the app is used.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -1301,7 +1301,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "sum(last_over_time(astraea_auth_logins_total{outcome=\"success\",account=\"demo\"}[$__range]))",
+          "expr": "sum(last_over_time(astraea_auth_logins_total{outcome=\"success\",account=\"user\"}[$__range]))",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -1454,13 +1454,13 @@
     },
     {
       "type": "timeseries",
-      "title": "Sign-ins by account and outcome",
+      "title": "Sign-ins by role and outcome",
       "id": 33,
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
       },
-      "description": "success, invalid (wrong password), limited (too many attempts), ended (the demo past its last day).",
+      "description": "success (by role), not_invited (a Google account not on the list), inactive (paused), cancelled, expired (too slow or started elsewhere), failed (Google's answer unusable), limited (too many attempts).",
       "gridPos": {
         "h": 8,
         "w": 12,

@@ -29,8 +29,10 @@ from planetary_defense.domain.errors import (
     InvalidTransition,
     NeoError,
     NotFound,
+    ProtectedUser,
     StorageError,
     UnknownObject,
+    UserExists,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,8 @@ API_OUTCOMES: Final[dict[type[NeoError], tuple[int, ErrorCode, str | None]]] = {
     UnknownObject: (422, "UNKNOWN_OBJECT", "body.neo_reference_id"),
     IdempotencyKeyReused: (422, "IDEMPOTENCY_KEY_REUSED", "header.Idempotency-Key"),
     InvalidTransition: (409, "INVALID_TRANSITION", "path.proposal_id"),
+    UserExists: (409, "USER_EXISTS", "body.email"),
+    ProtectedUser: (409, "PROTECTED_USER", None),
     StorageError: (503, "STORAGE_UNAVAILABLE", None),
     NeoError: (500, "INTERNAL_ERROR", None),
 }
