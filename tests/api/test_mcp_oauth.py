@@ -184,10 +184,21 @@ def test_a_denied_agent_is_told_so(http):
     assert query["error"] == ["access_denied"] and query["state"] == ["keep-me"] and "code" not in query
 
 
+def test_a_browsers_answer_from_the_page_is_accepted(http):
+    consent = authorize(http, register(http), pkce()[1])
+    sign_in(http)
+    page = http.get(consent)
+    # A browser sends the real Origin with the form only if the page doesn't forbid referrers ("Origin: null").
+    assert page.headers["Referrer-Policy"] == "same-origin"
+    r = decide(http, consent, Origin=BASE)  # what Chrome, Safari and Firefox send from this page
+    assert r.status_code == 303 and "code=" in r.headers["location"]
+
+
 def test_a_tampered_or_cross_site_answer_is_refused(http):
     consent = authorize(http, register(http), pkce()[1])
     sign_in(http)
     assert decide(http, consent, Origin="https://evil.example").status_code == 403
+    assert decide(http, consent, Origin="null").status_code == 403  # an opaque origin is not this page
     tampered = consent[:-3] + ("AAA" if not consent.endswith("AAA") else "BBB")
     assert http.get(tampered).status_code == 400
     assert http.post("/oauth/consent", data={"request": "nonsense", "decision": "allow"}).status_code == 400

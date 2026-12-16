@@ -816,8 +816,9 @@ def main() -> None:  # pragma: no cover - starts a server
     except ConfigError as exc:
         raise SystemExit(f"Configuration error: {exc}") from None
     if mcp is not None:
-        logging.getLogger(__name__).info("MCP server for agents at /mcp (%s, %s)",
-                                         "token required" if mcp.token_sha256 else "no token: localhost only",
+        access = ("OAuth" + (" and the static token" if mcp.token_sha256 else "") if mcp.public_url
+                  else "token required" if mcp.token_sha256 else "no token: localhost only")
+        logging.getLogger(__name__).info("MCP server for agents at /mcp (%s, %s)", access,
                                          "read-only" if mcp.read_only else "read and write")
     app = create_app(open_connection, open_orbit_source=open_orbit_source,
                      orbit_max_age=settings.orbit_cache_max_age(), llm=llm,
