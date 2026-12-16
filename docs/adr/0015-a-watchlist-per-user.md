@@ -36,4 +36,4 @@ one set of proposals: what one person watched, approved or rejected, everyone sa
   list. The tables stay small (a person's watchlist), so the index those comparisons can't use isn't missed.
 * Removing a user removes their watchlist and proposals.
 * `neo-briefing` and `neo-mcp` over stdio, run locally, read the unowned list.
-* Only admins can approve agents for now; letting every user connect their own agents follows.
+* Only admins could approve agents; [ADR 0016](0016-agents-per-user.md) lets every user connect their own.

@@ -166,12 +166,13 @@ def test_the_consent_page_needs_an_admin_and_cannot_be_framed(http):
         "Content-Security-Policy"]
 
 
-def test_users_who_are_not_admins_cannot_connect_agents_yet(http):
+def test_any_user_on_the_list_can_connect_agents_for_their_own_watchlist(http):
     consent = authorize(http, register(http), pkce()[1])
     sign_in(http, "ada@example.org", "user")
     page = http.get(consent)
-    assert page.status_code == 403 and "Only an admin" in page.text
-    assert decide(http, consent).status_code == 403
+    assert page.status_code == 200 and "ada@example.org" in page.text  # it says as whom the agent will act
+    r = decide(http, consent)
+    assert r.status_code == 303 and "code=" in r.headers["location"]
 
 
 def test_a_denied_agent_is_told_so(http):

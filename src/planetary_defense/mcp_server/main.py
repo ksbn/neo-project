@@ -109,5 +109,9 @@ def manage_agents(forget: str | None) -> None:  # pragma: no cover - wiring over
     agents = store.clients()
     if not agents:
         print("No agents have connected with OAuth.")
+    users: dict[str, list[str]] = {}
+    for c in store.connections():  # who each agent works for (ADR 0016)
+        users.setdefault(c.client_id, []).append(c.email or f"removed user {c.subject}")
     for client_id, name, live in agents:
-        print(f"{client_id}  {name or '(unnamed)'}  {'connected' if live else 'not connected'}")
+        whose = f"  for {', '.join(users[client_id])}" if client_id in users else ""
+        print(f"{client_id}  {name or '(unnamed)'}  {'connected' if live else 'not connected'}{whose}")

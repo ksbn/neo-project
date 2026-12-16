@@ -177,7 +177,7 @@ To revoke access, create a new token and redeploy with its digest; the old token
 set `MCP_ENABLED` to `"false"` and redeploy.
 
 **ChatGPT and claude.ai (OAuth, [ADR 0013](adr/0013-oauth-for-the-mcp-endpoint.md))**: these accept no fixed
-token, so the app can also let agents sign in with OAuth; you approve each one, signed in as an admin.
+token, so the app can also let agents sign in with OAuth; each user approves their own agents, signed in.
 
 1. In `deploy/cloudrun.env.yaml`, next to the settings above (the token can stay, for Claude Code and Cursor):
 
@@ -190,8 +190,9 @@ token, so the app can also let agents sign in with OAuth; you approve each one, 
 2. **claude.ai**: Settings → Connectors → Add custom connector → URL `https://astraea-....run.app/mcp`.
    **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode on, then Create → the same URL, with
    OAuth as the authentication.
-3. The agent opens an ASTRAEA page: sign in with an admin's Google account (other users can't approve yet) and
-   choose **Allow**. The page names the agent and what it will be able to do.
+3. The agent opens an ASTRAEA page: sign in with your Google account and choose **Allow**. The agent then works
+   with your own watchlist (each user connects their own agents; **Agents** in the top bar lists yours and
+   disconnects them). The page names the agent and what it will be able to do.
 4. Check: ask it "What's the situation in ASTRAEA?".
 
 Access tokens last an hour and renew themselves for up to 30 days of non-use. `neo-mcp --agents` (with the cloud's

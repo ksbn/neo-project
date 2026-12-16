@@ -132,7 +132,7 @@ def agent_token(http, email: str, role: str = "user") -> str:
 def test_an_agent_works_on_the_watchlist_of_the_user_who_approved_it(seeded):
     with browser(seeded, app_for(seeded)) as http:
         admins = agent_token(http, ADMIN, "admin")
-        adas = agent_token(http, "ada@example.org", "admin")  # PR 3: any user
+        adas = agent_token(http, "ada@example.org")
         assert call(http, "watch_object", adas, {"object": ZOOZVE, "priority": "high"})["outcome"] == "watched"
         assert [e["neo_reference_id"] for e in call(http, "get_watchlist", adas)["items"]] == [ZOOZVE]
         assert call(http, "get_watchlist", admins)["items"] == []
@@ -150,7 +150,7 @@ def test_the_static_token_acts_for_the_first_admin(seeded):
 
 def test_an_agent_stops_when_its_user_loses_access(seeded):
     with browser(seeded, app_for(seeded)) as http:
-        adas = agent_token(http, "ada@example.org", "admin")  # PR 3: any user
+        adas = agent_token(http, "ada@example.org")
         assert "items" in call(http, "get_watchlist", adas)
         seeded.execute("UPDATE users SET active = FALSE WHERE email = 'ada@example.org'")
         error = call(http, "get_watchlist", adas)["error"]

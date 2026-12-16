@@ -70,6 +70,9 @@ export const api = {
   approve: (id, body, idempotencyKey, opts) =>
     request(`/watchlist-proposals/${encodeURIComponent(id)}/approve`, { ...opts, method: "POST", body, headers: { "Idempotency-Key": idempotencyKey } }),
   reject: (id, opts) => request(`/watchlist-proposals/${encodeURIComponent(id)}/reject`, { ...opts, method: "POST" }),
+  // Your MCP agents (ADR 0016).
+  agents: (opts) => request("/agents", opts),
+  disconnectAgent: (id, opts) => request(`/agents/${encodeURIComponent(id)}`, { ...opts, method: "DELETE" }),
   // Who has access (admins only, ADR 0014).
   users: (opts) => request("/users", opts),
   addUser: (body, opts) => request("/users", { ...opts, method: "POST", body }),

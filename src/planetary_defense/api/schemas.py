@@ -485,6 +485,17 @@ class UserListOut(_Out):
     items: list[UserOut]
 
 
+class AgentOut(_Out):
+    id: str
+    name: str | None
+    connected_at: datetime
+    expires_at: datetime
+
+
+class AgentListOut(_Out):
+    items: list[AgentOut]
+
+
 ErrorCode = Literal["BAD_REQUEST", "NOT_FOUND", "ALREADY_WATCHED", "VALIDATION_FAILED", "UNKNOWN_OBJECT",
                     "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "UNAUTHENTICATED", "FORBIDDEN", "USER_EXISTS",
                     "PROTECTED_USER",
