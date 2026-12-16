@@ -543,6 +543,7 @@ api.session().then(({ data }) => {
   out.hidden = false;
   out.title = `Signed in as ${data.email}`;
   $("#admin-link").hidden = data.role !== "admin";
+  $("#agents-link").hidden = false;
   out.addEventListener("click", () => api.logout().finally(() => location.assign("/login.html")));
 }).catch(() => {});
 readUrl();

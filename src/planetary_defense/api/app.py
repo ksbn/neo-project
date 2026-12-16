@@ -34,6 +34,8 @@ from starlette.routing import Route
 from planetary_defense.api import auth as sessions
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
 from planetary_defense.api.schemas import (
+    AgentListOut,
+    AgentOut,
     AnalysisResultOut,
     AnalyzeRequestIn,
     ApprovalRequestIn,
@@ -654,20 +656,10 @@ def create_app(
         def consent_page(html: str, status: int = 200) -> HTMLResponse:
             return HTMLResponse(html, status_code=status, headers=CONSENT_HEADERS)
 
-        def admin_page_only(request: Request) -> HTMLResponse | None:
-            session = getattr(request.state, "session", None)
-            if session is not None and session.is_admin:
-                return None
-            return consent_page(consent_html(None, message="Only an admin can connect agents for now. Sign in "
-                                             "with an admin account to continue."), 403)
-
         @app.get(CONSENT_PATH, include_in_schema=False, dependencies=[Depends(limit_reads)])
         def oauth_consent(request: Request,
                           pending_request: Annotated[str, Query(alias="request", max_length=4096)] = "") -> Response:
-            refused = admin_page_only(request)
-            if refused is not None:
-                return refused
-            pending = oauth.pending(pending_request)
+            pending = oauth.pending(pending_request)  # any user on the list may connect agents (ADR 0016)
             if pending is None:
                 return consent_page(consent_html(None, message="This request has expired or is not valid. Start "
                                                  "connecting again from the agent."), 400)
@@ -679,9 +671,6 @@ def create_app(
             origin = request.headers.get("origin")
             if origin is not None and origin != oauth.public_url:
                 return consent_page(consent_html(None, message="This answer did not come from this page."), 403)
-            refused = admin_page_only(request)
-            if refused is not None:
-                return refused
             form = parse_qs(body.decode("utf-8", "replace"), max_num_fields=4)
             pending = oauth.pending((form.get("request") or [""])[0])
             if pending is None:
@@ -691,6 +680,33 @@ def create_app(
             session = request.state.session
             return RedirectResponse(await oauth.decide(pending, allow, session.user_id), status_code=303,
                                     headers={"Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------ your agents (MCP OAuth, ADR 0016)
+
+    from planetary_defense.mcp_server.oauth import OAuthStore as _AgentStore
+
+    agent_store = _AgentStore(open_connection)
+
+    def signed_in_user(request: Request) -> str | None:
+        session = getattr(request.state, "session", None)
+        return session.user_id if session is not None else None
+
+    @app.get(f"{PREFIX}/agents", dependencies=[Depends(limit_reads)])
+    def list_agents(user: Annotated[str | None, Depends(signed_in_user)]) -> JSONResponse:
+        found = agent_store.connections(user) if user is not None else []
+        items = [AgentOut(id=a.client_id, name=a.name or None, connected_at=a.connected_at,
+                          expires_at=a.expires_at) for a in found]
+        return JSONResponse(AgentListOut(items=items).model_dump(mode="json"))
+
+    @app.delete(PREFIX + "/agents/{agent_id}", status_code=204, dependencies=[Depends(limit_writes)])
+    def disconnect_agent(
+        user: Annotated[str | None, Depends(signed_in_user)],
+        agent_id: Annotated[str, PathParam(min_length=1, max_length=128)],
+    ) -> Response:
+        if user is None or not agent_store.disconnect(agent_id, user):
+            raise ApiError(404, "NOT_FOUND", "No agent with this ID is connected for you.")
+        logger.info("User %s disconnected MCP agent %s", user, agent_id)
+        return Response(status_code=204)
 
     # ------------------------------------------------------------ contract and dashboard
 

@@ -165,5 +165,7 @@ class UserRepository:
                 if reason:
                     raise ProtectedUser(reason.replace("remove your own admin access", "remove yourself"))
                 cur.execute("DELETE FROM users WHERE id = %s", (key,))
+                # Their agents' connections too (ADR 0016); their watchlist and proposals go by ON DELETE CASCADE.
+                cur.execute("DELETE FROM mcp_oauth_grants WHERE data->>'subject' = %s", (str(key),))
         except psycopg.Error as exc:
             raise _storage_error("Removing a user", exc) from exc

@@ -3,13 +3,14 @@
 The MCP SDK implements the protocol (discovery documents, Dynamic Client Registration, /authorize, /token with
 PKCE, /revoke, and the 401 that points agents to all of it); this module is the part only ASTRAEA can supply:
 
-* **Who may approve an agent**: an admin, signed in to the dashboard with Google (ADR 0014). ``/authorize`` sends
-  the browser to ``/oauth/consent`` (in the API, behind the sign-in); the admin sees which agent asks and allows or
-  denies. Other users can't (yet).
+* **Who may approve an agent**: any user, signed in to the dashboard with Google (ADR 0014, 0016), for their own
+  watchlist. ``/authorize`` sends the browser to ``/oauth/consent`` (in the API, behind the sign-in); the user sees
+  which agent asks and allows or denies. They see and disconnect their agents on the Agents page.
 * **Storage** (``mcp_oauth_clients``, ``mcp_oauth_grants``): registered agents, one-time codes (5 minutes) and
   refresh tokens (30 days, rotated on use), the codes and tokens only as SHA-256 hashes.
 * **Access tokens**: signed (HMAC-SHA256 with a key derived from ``AUTH_SESSION_SECRET``) and not stored,
-  valid one hour. Rotating the session secret invalidates every access token at once.
+  valid one hour, and only while the user's connection of that agent stands (a live refresh token): disconnecting
+  ends them at once. Rotating the session secret invalidates every access token at once.
 * **The static token** of ADR 0010 (``MCP_TOKEN_SHA256``) keeps working next to OAuth, for local clients.
 """
 
@@ -25,6 +26,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 from urllib.parse import urlencode
 
@@ -101,6 +103,18 @@ class Signer:
 # --------------------------------------------------------------------------- storage
 
 
+@dataclass(frozen=True)
+class AgentConnection:
+    """One agent connected for one user: what the Agents page and ``neo-mcp --agents`` show."""
+
+    client_id: str
+    name: str
+    subject: str | None   # the user ID it acts for
+    email: str | None     # that user's email, while they are on the list
+    connected_at: datetime
+    expires_at: datetime  # when its refresh token ends, unless it is used (and renewed) before
+
+
 class OAuthStore:
     """Registered agents and the codes and refresh tokens issued to them (hashed). One connection per call."""
 
@@ -161,6 +175,36 @@ class OAuthStore:
             return conn.execute("""DELETE FROM mcp_oauth_grants WHERE token_sha256 = %s AND kind = %s
                                    AND client_id = %s AND expires_at > to_timestamp(%s)""",
                                 (_sha256(token), kind, client_id, now)).rowcount > 0
+
+    # ----------------------------------------------------------- one user's agents (ADR 0016)
+
+    def connections(self, subject: str | None = None) -> list[AgentConnection]:
+        """Agents connected now (a live refresh token), for one user (``subject``) or, with None, for everyone."""
+        with self._open() as conn:
+            rows = conn.execute("""SELECT g.client_id, coalesce(c.info->>'client_name', ''), g.data->>'subject',
+                                          u.email, min(g.created_at), max(g.expires_at)
+                                   FROM mcp_oauth_grants g JOIN mcp_oauth_clients c USING (client_id)
+                                   LEFT JOIN users u ON u.id::text = g.data->>'subject'
+                                   WHERE g.kind = 'refresh' AND g.expires_at > now()
+                                     AND (%(subject)s::text IS NULL OR g.data->>'subject' = %(subject)s::text)
+                                   GROUP BY g.client_id, c.info, g.data->>'subject', u.email
+                                   ORDER BY min(g.created_at) DESC""", {"subject": subject}).fetchall()
+        return [AgentConnection(*r) for r in rows]
+
+    def disconnect(self, client_id: str, subject: str) -> bool:
+        """End this user's connection of this agent: its codes and refresh tokens, and with them its access tokens
+        (:meth:`AstraeaOAuthProvider.load_access_token` checks). False if there was none."""
+        with self._open() as conn:
+            return conn.execute("DELETE FROM mcp_oauth_grants WHERE client_id = %s AND data->>'subject' = %s",
+                                (client_id, subject)).rowcount > 0
+
+    def connected(self, client_id: str, subject: str, now: float) -> bool:
+        """Whether this user's connection of this agent still stands (a live refresh token)."""
+        with self._open() as conn:
+            row = conn.execute("""SELECT 1 FROM mcp_oauth_grants WHERE client_id = %s AND kind = 'refresh'
+                                  AND data->>'subject' = %s AND expires_at > to_timestamp(%s) LIMIT 1""",
+                               (client_id, subject, now)).fetchone()
+        return row is not None
 
     def revoke_client_tokens(self, client_id: str) -> None:
         with self._open() as conn:
@@ -314,6 +358,10 @@ class AstraeaOAuthProvider:
         payload = self._access.read(token.removeprefix("astraea_at_"), self._clock())
         if payload is None:
             return None
+        subject = payload.get("sub")
+        if subject is not None and not await anyio.to_thread.run_sync(
+                self.store.connected, str(payload["cid"]), str(subject), self._clock()):
+            return None  # the user disconnected it (or it was forgotten): its access tokens end at once
         return AccessToken(token=token, client_id=str(payload["cid"]), scopes=list(payload["scp"]),
                            expires_at=int(payload["exp"]), resource=self.resource, subject=payload.get("sub"))
 

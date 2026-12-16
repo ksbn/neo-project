@@ -308,7 +308,7 @@ claude mcp add --transport http astraea https://YOUR-APP.run.app/mcp --header "A
 
 **ChatGPT and claude.ai** connect with OAuth ([ADR 0013](docs/adr/0013-oauth-for-the-mcp-endpoint.md)), with
 `MCP_OAUTH=true` and `MCP_PUBLIC_URL`: add `https://YOUR-APP.run.app/mcp` as a connector, and the first time a page
-of ASTRAEA asks you, signed in as an admin, to allow it. `neo-mcp --agents` lists the connected agents and
+of ASTRAEA asks you, signed in, to allow it: it then works with your own watchlist, and **Agents** in the top bar lists and disconnects your agents. `neo-mcp --agents` lists the connected agents and
 `neo-mcp --forget-agent ID` removes one. The static token keeps working next to it.
 
 ### Two tiers of data
