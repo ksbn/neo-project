@@ -14,12 +14,18 @@ cd "$(dirname "$0")/.."
 
 SERVICE="${SERVICE:-astraea}"
 REGION="${REGION:-europe-west3}"   # Frankfurt, next to Neon's aws-eu-central-1
-ENV_FILE="deploy/cloudrun.env.yaml"
+ENV_FILE="${ENV_FILE:-deploy/cloudrun.env.yaml}"
 
 command -v gcloud >/dev/null || { echo "Install the Google Cloud CLI first: https://cloud.google.com/sdk/docs/install" >&2; exit 2; }
 [ -f "$ENV_FILE" ] || { echo "Missing $ENV_FILE: copy deploy/cloudrun.env.example.yaml and fill it in." >&2; exit 2; }
-if grep -qE '^(DB_PASSWORD|AUTH_SESSION_SECRET|AUTH_GOOGLE_CLIENT_ID|AUTH_GOOGLE_CLIENT_SECRET|AUTH_ADMIN_EMAIL|AUTH_PUBLIC_URL): *""' "$ENV_FILE"; then
-    echo "$ENV_FILE still has an empty DB_PASSWORD, AUTH_SESSION_SECRET or AUTH_GOOGLE_* / AUTH_ADMIN_EMAIL / AUTH_PUBLIC_URL." >&2
+# Settings the app can't start without (sign-in, ADR 0014; the database): each must be in the file with a value.
+REQUIRED="DB_PASSWORD AUTH_SESSION_SECRET AUTH_GOOGLE_CLIENT_ID AUTH_GOOGLE_CLIENT_SECRET AUTH_ADMIN_EMAIL AUTH_PUBLIC_URL"
+missing=""
+for key in $REQUIRED; do
+    grep -qE "^${key}:[[:space:]]*(\"[^\"]+\"|'[^']+'|[^\"'[:space:]#][^[:space:]]*)" "$ENV_FILE" || missing="$missing $key"
+done
+if [ -n "$missing" ]; then
+    echo "$ENV_FILE is missing a value for:$missing (docs/deploy.md section 9). Save the file after editing." >&2
     exit 2
 fi
 if grep -qE '^DB_HOST: *"ep-example-' "$ENV_FILE"; then

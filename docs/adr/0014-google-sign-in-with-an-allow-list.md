@@ -29,7 +29,9 @@ lockout handling. ASTRAEA would hold more personal data and more to get wrong.
 * **An allow-list** (`users` table), kept by admins on the Users page or through `/users`. Strangers with a
   Google account are refused ("not on the list") and nothing about them is stored. An invitation is an email;
   the person's Google account ID is bound to it at the first sign-in, and later sign-ins match on that ID, so
-  another account that later gets the same address doesn't inherit the access.
+  another account that later gets the same address doesn't inherit the access. Gmail addresses match whatever
+  their dots and however `googlemail.com` is written, as Gmail does (`users.email_key`): Google returns the
+  address as the account was created, which may differ from what an admin types.
 * **Two roles.** `admin`: manages the list and approves agents (ADR 0013). `user`: uses the dashboard. The first
   admin is `AUTH_ADMIN_EMAIL`: their first sign-in creates their row, and each sign-in makes them an active admin
   again. Nobody can demote, pause or remove that admin or themselves, so the admins can't be locked out.
