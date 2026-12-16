@@ -374,7 +374,9 @@ class AstraeaOAuthProvider:
 
 CONSENT_HEADERS: Final = {  # never framed (a click can't be tricked out of an admin), never cached
     "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'",
-    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    # same-origin, not no-referrer: under no-referrer browsers send "Origin: null" with the page's own form, and the
+    # answer's Origin check refuses it. Other sites (the agent's callback) still get no referrer.
+    "Cache-Control": "no-store", "Referrer-Policy": "same-origin"}
 
 
 def consent_html(pending: PendingConsent | None, *, request: str = "", operator: str = "", read_only: bool = False,
