@@ -1,8 +1,9 @@
 // The background video (media/space.webm or media/space.mp4, poster media/space-poster.jpg). All optional:
 // until a file is there, or when the viewer prefers reduced motion or saves data, the CSS cosmos stays.
 //
-// <html> gets "has-video" once the video actually plays, or "has-poster" once the still frame loads; only
-// then does the CSS hide the cosmos and show the backdrop, so a missing file never leaves a black page.
+// The poster is the background from the first paint (app.css). <html> gets "has-video" once the video actually
+// plays, and "no-backdrop" if the poster can't load: then the CSS cosmos shows, so a missing file never leaves
+// a black page.
 // The file is chosen up front (exists + playable) rather than with <source> fallbacks: a missing first
 // <source> can leave a browser stuck on it instead of trying the next one.
 
@@ -22,9 +23,11 @@ export async function startBackground(video = document.getElementById("bg-video"
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches || Boolean(navigator.connection?.saveData);
 
   if (video.poster) {
-    const still = new Image();
-    still.onload = () => root.classList.add("has-poster");
+    const still = new Image();  // already loading for the CSS background: this only notices a failure
+    still.onerror = () => root.classList.add("no-backdrop");
     still.src = video.poster;
+  } else {
+    root.classList.add("no-backdrop");
   }
   if (calm) return;  // the poster (if any) is the whole background
 
