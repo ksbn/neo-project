@@ -91,6 +91,18 @@ def test_the_page_has_an_optional_background_video():
     assert (STATIC / "media" / "README.md").is_file()
 
 
+def test_the_poster_is_the_background_from_the_first_paint():
+    """CSS shows the poster before any JavaScript runs; the CSS cosmos only if the poster fails to load."""
+    css, page = (STATIC / "app.css").read_text(), (STATIC / "index.html").read_text()
+    background = SOURCES["background.js"]
+    assert '<html lang="en" class="with-backdrop">' in page
+    assert 'url("media/space-poster.jpg")' in css and (STATIC / "media" / "space-poster.jpg").is_file()
+    assert "html.with-backdrop:not(.no-backdrop) .cosmos { display: none; }" in css
+    assert "html.no-backdrop .backdrop { display: none; }" in css
+    assert 'still.onerror = () => root.classList.add("no-backdrop")' in background
+    assert "has-poster" not in css + background  # no JavaScript step between the first paint and the poster
+
+
 def test_static_files_and_media_ship_with_the_package():
     pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
     assert '"planetary_defense.web" = ["static/*", "static/media/*"]' in pyproject

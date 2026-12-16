@@ -568,16 +568,20 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .banner .skipped ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 
 /* ---------------------------------------------------------------- background video (media/README.md) */
-.backdrop { position: fixed; inset: 0; z-index: -3; pointer-events: none; opacity: 0; transition: opacity 1.2s var(--ease); }
-html.has-video .backdrop, html.has-poster .backdrop { opacity: 1; }
-html.has-video .cosmos, html.has-poster .cosmos { display: none; }
+/* The poster is the dashboard's background from the first paint (CSS, not JavaScript, so nothing else shows
+   first); the video plays over it once it runs. Only if the poster can't load does background.js add
+   "no-backdrop", and the CSS cosmos takes over. Pages without a backdrop (sign-in, Users, Agents) keep theirs. */
+.backdrop { position: fixed; inset: 0; z-index: -3; pointer-events: none;
+            background: #03040c url("media/space-poster.jpg") center / cover no-repeat; }
+html.no-backdrop .backdrop { display: none; }
+html.with-backdrop:not(.no-backdrop) .cosmos { display: none; }
 .bg-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: transparent; }
 /* Keeps text and glass readable over bright footage; darker towards the bottom where the tables are. */
 .backdrop .shade { position: absolute; inset: 0;
   background: linear-gradient(180deg, rgba(3, 6, 18, 0.06) 0%, rgba(3, 6, 18, 0.22) 45%, rgba(3, 6, 18, 0.52) 100%); }
 /* Over the video the big panels thin out and the CSS horizon steps aside, so the footage carries the page. */
-html.has-video, html.has-poster { --glass: rgba(10, 16, 40, 0.22); --blur: blur(22px) saturate(160%); }
-html.has-video .horizon, html.has-poster .horizon { display: none; }
+html.with-backdrop:not(.no-backdrop) { --glass: rgba(10, 16, 40, 0.22); --blur: blur(22px) saturate(160%); }
+html.with-backdrop:not(.no-backdrop) .horizon { display: none; }
 .segmented.compact label { padding: 5px 10px; }
 
 /* ---------------------------------------------------------------- the login page (ADR 0007) */
