@@ -6,8 +6,11 @@ Satisfies :class:`application.ports.ProposalStore`. Analysis only inserts or ref
 
 Every state change runs in one transaction with the proposal row locked (``FOR UPDATE``), so two
 approvals or an approval and a rejection of the same proposal queue up instead of racing. The table's
-constraints (one proposal per object and pass, one pending proposal per object) are the last line of
-defence against concurrent analysis runs; a conflict means "already proposed", never an error.
+constraints (one proposal per object and pass, one pending proposal per object, each for one user) are the last
+line of defence against concurrent analysis runs; a conflict means "already proposed", never an error.
+
+Proposals belong to the owner of a watchlist (ADR 0015): ``owner`` is a user ID, or None for the unowned list of a
+deployment without sign-in. Every query reads and writes only the owner's proposals and watchlist entries.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from planetary_defense.infrastructure.catalog_repository import (
     entry_from_json,
     entry_from_row,
     entry_to_json,
+    owned_claim,
     store_response,
     stored_response,
 )
@@ -53,7 +57,7 @@ _COLUMNS: Final = """
 _FROM: Final = """
     FROM watchlist_proposals p
     JOIN asteroids a USING (neo_reference_id)
-    LEFT JOIN watchlist w ON w.neo_reference_id = p.neo_reference_id
+    LEFT JOIN watchlist w ON w.neo_reference_id = p.neo_reference_id AND w.user_id IS NOT DISTINCT FROM p.user_id
 """
 
 
@@ -78,8 +82,10 @@ def _reason_values(reason: Reason) -> tuple[Any, ...]:
 
 
 class ProposalRepository:
-    def __init__(self, conn: psycopg.Connection, *, ttl: timedelta = IDEMPOTENCY_TTL) -> None:
+    def __init__(self, conn: psycopg.Connection, *, owner: str | None = None,
+                 ttl: timedelta = IDEMPOTENCY_TTL) -> None:
         self._conn = conn
+        self._owner = owner
         self._ttl = ttl
 
     # ------------------------------------------------------------------ analysis
@@ -87,7 +93,8 @@ class ProposalRepository:
     def watched_entries(self) -> dict[str, WatchSettings]:
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute("SELECT neo_reference_id, priority, alert_threshold_ld FROM watchlist")
+                cur.execute("SELECT neo_reference_id, priority, alert_threshold_ld FROM watchlist "
+                            "WHERE user_id IS NOT DISTINCT FROM %s::uuid", (self._owner,))
                 return {ref: WatchSettings(priority, threshold) for ref, priority, threshold in cur.fetchall()}
         except psycopg.Error as exc:
             raise _storage_error("Reading the watchlist", exc) from exc
@@ -99,7 +106,8 @@ class ProposalRepository:
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 cur.execute("SELECT neo_reference_id, basis_date, status FROM watchlist_proposals "
-                            "WHERE neo_reference_id = ANY(%s) AND kind = %s", (list(neo_reference_ids), kind))
+                            "WHERE neo_reference_id = ANY(%s) AND kind = %s AND user_id IS NOT DISTINCT FROM %s::uuid",
+                            (list(neo_reference_ids), kind, self._owner))
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             raise _storage_error("Reading proposals", exc) from exc
@@ -115,14 +123,16 @@ class ProposalRepository:
         query = """
             INSERT INTO watchlist_proposals (neo_reference_id, basis_date, metrics_snapshot, reason, source,
                                              provider, model, suggested_priority, suggested_alert_threshold_ld, trace,
-                                             kind, current_priority, current_alert_threshold_ld, status, decided_at)
+                                             kind, current_priority, current_alert_threshold_ld, status, decided_at,
+                                             user_id)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    CASE WHEN %s = 'dismissed' THEN clock_timestamp() END)
+                    CASE WHEN %s = 'dismissed' THEN clock_timestamp() END, %s)
             ON CONFLICT DO NOTHING
             RETURNING id::text
         """
         return self._write(query, (candidate.neo_reference_id, candidate.approach_date, Jsonb(candidate.metrics()),
-                                   *_reason_values(reason), *_current_values(candidate), status.value, status.value))
+                                   *_reason_values(reason), *_current_values(candidate), status.value, status.value,
+                                   self._owner))
 
     def refresh(self, candidate: Candidate, reason: Reason) -> WatchlistProposal | None:
         query = """
@@ -131,13 +141,16 @@ class ProposalRepository:
                 suggested_priority = %s, suggested_alert_threshold_ld = %s, trace = %s,
                 current_priority = %s, current_alert_threshold_ld = %s, updated_at = clock_timestamp()
             WHERE neo_reference_id = %s AND status = 'pending' AND kind = %s
+              AND user_id IS NOT DISTINCT FROM %s::uuid
               AND NOT EXISTS (SELECT 1 FROM watchlist_proposals q
-                              WHERE q.neo_reference_id = %s AND q.basis_date = %s AND q.kind = %s)
+                              WHERE q.neo_reference_id = %s AND q.basis_date = %s AND q.kind = %s
+                                AND q.user_id IS NOT DISTINCT FROM %s::uuid)
             RETURNING id::text
         """
         ref, (kind, current_priority, current_threshold) = candidate.neo_reference_id, _current_values(candidate)
         return self._write(query, (candidate.approach_date, Jsonb(candidate.metrics()), *_reason_values(reason),
-                                   current_priority, current_threshold, ref, kind, ref, candidate.approach_date, kind))
+                                   current_priority, current_threshold, ref, kind, self._owner, ref,
+                                   candidate.approach_date, kind, self._owner))
 
     def _write(self, query: str, params: Sequence[Any]) -> WatchlistProposal | None:
         try:
@@ -155,8 +168,9 @@ class ProposalRepository:
     # ------------------------------------------------------------------ reading
 
     def proposals(self, status: ProposalStatus | None, limit: int, offset: int) -> tuple[list[WatchlistProposal], int]:
-        where = sql.SQL("WHERE p.status = %s") if status else sql.SQL("")
-        params: list[Any] = [status.value] if status else []
+        mine = "WHERE p.user_id IS NOT DISTINCT FROM %s::uuid"
+        where = sql.SQL(mine + " AND p.status = %s") if status else sql.SQL(mine)
+        params: list[Any] = [self._owner, status.value] if status else [self._owner]
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 cur.execute(sql.SQL("SELECT COUNT(*) FROM watchlist_proposals p {w}").format(w=where), params)
@@ -169,8 +183,8 @@ class ProposalRepository:
         return [_proposal(r) for r in rows], int(total[0]) if total else 0
 
     def _get(self, cur: psycopg.Cursor[Any], proposal_id: str) -> WatchlistProposal:
-        cur.execute(sql.SQL("SELECT {c} {f} WHERE p.id = %s").format(c=sql.SQL(_COLUMNS), f=sql.SQL(_FROM)),
-                    (proposal_id,))
+        cur.execute(sql.SQL("SELECT {c} {f} WHERE p.id = %s AND p.user_id IS NOT DISTINCT FROM %s::uuid").format(
+            c=sql.SQL(_COLUMNS), f=sql.SQL(_FROM)), (proposal_id, self._owner))
         row = cur.fetchone()
         if row is None:
             raise NotFound(f"No watchlist proposal with ID {proposal_id}.")
@@ -180,7 +194,8 @@ class ProposalRepository:
                                                                          WatchSettings | None]:
         """Lock the proposal row; (object id, status, reason, kind, suggestion for an update)."""
         cur.execute("SELECT neo_reference_id, status, reason, kind, suggested_priority, suggested_alert_threshold_ld "
-                    "FROM watchlist_proposals WHERE id = %s FOR UPDATE", (proposal_id,))
+                    "FROM watchlist_proposals WHERE id = %s AND user_id IS NOT DISTINCT FROM %s::uuid FOR UPDATE",
+                    (proposal_id, self._owner))
         row = cur.fetchone()
         if row is None:
             raise NotFound(f"No watchlist proposal with ID {proposal_id}.")
@@ -190,7 +205,8 @@ class ProposalRepository:
     def _entry_of(self, cur: psycopg.Cursor[Any], neo_reference_id: str, lock: bool = False) -> WatchlistEntry | None:
         suffix = " FOR UPDATE OF w" if lock else ""
         cur.execute(f"SELECT {ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) "  # type: ignore[arg-type]
-                    f"WHERE w.neo_reference_id = %s{suffix}", (neo_reference_id,))
+                    f"WHERE w.neo_reference_id = %s AND w.user_id IS NOT DISTINCT FROM %s::uuid{suffix}",
+                    (neo_reference_id, self._owner))
         row = cur.fetchone()
         return entry_from_row(row) if row is not None else None
 
@@ -199,6 +215,7 @@ class ProposalRepository:
     def approve(self, proposal_id: str, choice: ApprovalChoice, claim: IdempotencyClaim | None) -> ApprovalOutcome:
         """pending or dismissed -> approved: a ``watch`` adds (or links) the watchlist entry, an ``update`` changes
         the existing one; approved -> no-op; rejected -> 409; an update whose entry is gone -> 409."""
+        claim = owned_claim(claim, self._owner) if claim is not None else None
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 if claim is not None:
@@ -220,10 +237,10 @@ class ProposalRepository:
                     if entry is None:
                         cur.execute(
                             f"WITH w AS (INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld, "  # type: ignore[arg-type]
-                            f"note, tags, proposal_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *) "
+                            f"note, tags, proposal_id, user_id) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *) "
                             f"SELECT {ENTRY_COLUMNS} FROM w JOIN asteroids a USING (neo_reference_id)",
                             (ref, choice.priority or "medium", choice.alert_threshold_ld, (choice.note or reason)[:500],
-                             list(choice.tags), proposal_id))
+                             list(choice.tags), proposal_id, self._owner))
                         row = cur.fetchone()
                         assert row is not None  # an INSERT ... RETURNING returns its row or raises
                         entry, created = entry_from_row(row), True

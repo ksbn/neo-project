@@ -80,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 PREFIX: Final = "/api/v1"
 MCP_PATH: Final = "/mcp"  # ADR 0010
+STATIC_SUBJECT: Final = "admin"  # the static MCP token acts for the first admin (ADR 0015)
 ROOT: Final = Path(__file__).resolve().parents[3]
 CONTRACT: Final = ROOT / "openapi.yaml"
 STATIC: Final = Path(__file__).resolve().parent.parent / "web" / "static"
@@ -157,10 +158,29 @@ def create_app(
             from planetary_defense.mcp_server.oauth import AstraeaOAuthProvider, OAuthStore
 
             oauth = AstraeaOAuthProvider(OAuthStore(open_connection), public_url=mcp.public_url,
-                                         session_secret=auth.session_secret, operator="admin",
+                                         session_secret=auth.session_secret, operator=STATIC_SUBJECT,
                                          static_token_sha256=mcp.token_sha256)
+        def mcp_owner() -> str | None:
+            """Whose watchlist an agent works on (ADR 0015): the user who approved it (its token's subject), or for
+            the static token the first admin. Checked on every call, so pausing or removing the user stops it."""
+            if auth is None:
+                return None
+            from mcp.server.auth.middleware.auth_context import get_access_token
+
+            from planetary_defense.domain.errors import AccessRevoked
+
+            token = get_access_token()
+            subject = token.subject if token is not None else None
+            with open_connection() as conn:
+                users = UserRepository(conn, admin_email=auth.admin_email)
+                user = users.get(subject) if subject not in (None, STATIC_SUBJECT) else users.first_admin()
+            if user is None or not user.active:
+                raise AccessRevoked("The ASTRAEA user this agent works for no longer has access.")
+            return user.id
+
         mcp_server = build_server(Backend(open_connection, today=today, clock=clock, thresholds=thresholds, llm=llm,
-                                          llm_missing_reason=llm_missing_reason), allow_writes=not mcp.read_only,
+                                          llm_missing_reason=llm_missing_reason, owner=mcp_owner),
+                                  allow_writes=not mcp.read_only,
                                   oauth=oauth)
         mcp_app = http_app(mcp_server, mcp.token_sha256, oauth=oauth is not None)
 
@@ -249,22 +269,31 @@ def create_app(
         logger.exception("Unhandled error [%s]", getattr(request.state, "request_id", "unknown"))
         return error_response(request, ApiError(500, "INTERNAL_ERROR", "An unexpected error occurred."))
 
-    def service() -> Iterator[CatalogService]:
-        with open_connection() as conn:
-            yield CatalogService(ObjectRepository(conn), AsteroidRepository(conn), OrbitRepository(conn),
-                                 WatchlistRepository(conn))
+    def owner_of(request: Request) -> str | None:
+        """Whose watchlist a request works on (ADR 0015): the signed-in user's; None without sign-in."""
+        session = getattr(request.state, "session", None)
+        return session.user_id if session is not None else None
 
-    def trajectory_service() -> Iterator[CatalogService]:
+    def service(request: Request) -> Iterator[CatalogService]:
+        owner = owner_of(request)
+        with open_connection() as conn:
+            yield CatalogService(ObjectRepository(conn, owner=owner), AsteroidRepository(conn), OrbitRepository(conn),
+                                 WatchlistRepository(conn, owner=owner))
+
+    def trajectory_service(request: Request) -> Iterator[CatalogService]:
         """Like service(), plus NASA for orbits missing from the cache."""
+        owner = owner_of(request)
         with open_connection() as conn, (open_orbit_source() if open_orbit_source else nullcontext(None)) as source:
-            yield CatalogService(ObjectRepository(conn), AsteroidRepository(conn), OrbitRepository(conn),
-                                 WatchlistRepository(conn), orbit_source=source, orbit_max_age=orbit_max_age)
+            yield CatalogService(ObjectRepository(conn, owner=owner), AsteroidRepository(conn), OrbitRepository(conn),
+                                 WatchlistRepository(conn, owner=owner), orbit_source=source,
+                                 orbit_max_age=orbit_max_age)
 
-    def analyst() -> Iterator[WatchlistAnalyst]:
+    def analyst(request: Request) -> Iterator[WatchlistAnalyst]:
+        owner = owner_of(request)
         with open_connection() as conn:
-            objects, orbits = ObjectRepository(conn), OrbitRepository(conn)
-            catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn))
-            yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn), rules, criteria,
+            objects, orbits = ObjectRepository(conn, owner=owner), OrbitRepository(conn)
+            catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn, owner=owner))
+            yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn, owner=owner), rules, criteria,
                                    inspect=catalog.get_object, chat=llm, chat_missing_reason=llm_missing_reason)
 
     def client_of(request: Request) -> str:

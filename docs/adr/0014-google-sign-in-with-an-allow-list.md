@@ -57,5 +57,5 @@ lockout handling. ASTRAEA would hold more personal data and more to get wrong.
   `{AUTH_PUBLIC_URL}/api/v1/auth/google/callback` (docs/deploy.md section 9). The `openid` and `email` scopes
   need no review by Google.
 * Signing in depends on Google being reachable. Sessions already open keep working without it.
-* For now the watchlist and proposals are still shared by everyone, and only admins can connect agents. A
-  watchlist per user and agents per user follow in later changes.
+* The watchlist and proposals were still shared by everyone; [ADR 0015](0015-a-watchlist-per-user.md) gives each
+  user their own. Only admins can connect agents; agents per user follow.

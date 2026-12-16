@@ -10,7 +10,7 @@ Built for agents rather than mirrored from the endpoints:
 * **Errors that say what to do next** (``ToolError``: the model reads them); driver or connection
   text never reaches the model.
 * **Honest annotations.** Reads are ``readOnlyHint``; ``watch_object`` and the proposal decisions
-  change the operator's watchlist, ``approve_proposal`` may overwrite how an object is watched
+  change the user's watchlist, ``approve_proposal`` may overwrite how an object is watched
   (``destructiveHint``), and ``run_watchlist_analyst`` may call an outside LLM (``openWorldHint``).
   With ``allow_writes=False`` the write tools are not offered at all.
 
@@ -50,17 +50,17 @@ logger = logging.getLogger(__name__)
 
 NAME: Final = "astraea"
 INSTRUCTIONS: Final = """\
-ASTRAEA tracks near-Earth asteroids from NASA's NeoWs feed for a planetary-defense operator. Start with \
+ASTRAEA tracks near-Earth asteroids from NASA's NeoWs feed for planetary-defense work. Start with \
 get_situation_report. Distances are in lunar distances (LD; 1 LD = 384,400 km, the Earth-Moon distance). Alert \
 levels, lowest to highest: info, watch, warning, critical. Name an object by its name ("Apophis", "2024 YR4") or \
 NASA reference ID.
 
-The watchlist is the operator's: change it (watch_object, approve_proposal, reject_proposal) only when the user \
-asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is approved. Data covers \
-what the pipeline has ingested (see data.last_success_at); future passes are known only for objects whose orbit \
-is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say so when it \
-matters instead of guessing. A failed call returns {"error": {code, message, fix, retryable}}: follow fix, and \
-call again unchanged only if retryable.\
+The watchlist and proposals are the user's own: change them (watch_object, approve_proposal, reject_proposal) \
+only when the user asks. run_watchlist_analyst proposes objects to watch; nothing is watched until a proposal is \
+approved. Data covers what the pipeline has ingested (see data.last_success_at); future passes are known only for \
+objects whose orbit is cached. Pass dates are days only; "when" assumes 12:00 UTC (right to about 12 hours). Say \
+so when it matters instead of guessing. A failed call returns {"error": {code, message, fix, retryable}}: follow \
+fix, and call again unchanged only if retryable.\
 """
 
 READ: Final = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -222,7 +222,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
 
     @mcp.tool(title="Situation report", annotations=READ)
     def get_situation_report() -> Annotated[CallToolResult, v.SituationReport]:
-        """Start here. The state of near-Earth objects and of the operator's work in one call: how fresh the data
+        """Start here. The state of near-Earth objects and of the user's work in one call: how fresh the data
         is, totals, objects per alert level, the closest recent pass, alerted passes predicted in the next 30
         days, and pending Watchlist Analyst proposals. Use the other tools to dig into what it shows."""
         today, now = backend.today(), backend.clock()
@@ -240,7 +240,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
         if pending_total:
             hints.append("Approve or reject proposals only if the user asks.")
             steps.append(v.NextStep(tool="list_watchlist_proposals", args={},
-                                    why=f"{pending_total} proposal(s) await the operator"))
+                                    why=f"{pending_total} proposal(s) await the user"))
         if ahead:
             steps.append(v.NextStep(tool="get_object", args={"object": ahead[0].neo_reference_id},
                                     why=f"the first alerted pass ahead: {ahead[0].name}"))
@@ -352,7 +352,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
     @mcp.tool(title="Watchlist", annotations=READ)
     def get_watchlist(limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 25,
                       offset: Offset = 0) -> Annotated[CallToolResult, v.WatchlistView]:
-        """The objects the operator watches, newest first: priority, alert threshold (LD), note, tags, and whether
+        """The objects the user watches, newest first: priority, alert threshold (LD), note, tags, and whether
         it came from an approved proposal. For an object's current state use get_object."""
         with _errors(), backend.catalog() as catalog:
             page = catalog.list_watchlist(limit, offset)
@@ -363,7 +363,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
 
     @mcp.tool(title="Watchlist proposals", annotations=READ)
     def list_watchlist_proposals(
-        status: Annotated[ProposalStatus, Field(description='"pending" awaits the operator (default); "dismissed" = '
+        status: Annotated[ProposalStatus, Field(description='"pending" awaits the user (default); "dismissed" = '
                                                 "the agent judged it not worth watching; also approved, rejected."
                                                 )] = ProposalStatus.PENDING,
         limit: Annotated[int, Field(ge=1, le=MAX_PAGE)] = 10,
@@ -389,14 +389,14 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
 
     @mcp.prompt(title="Daily briefing")
     def daily_briefing() -> str:
-        """A short briefing on near-Earth objects for the operator."""
+        """A short briefing on near-Earth objects for the user."""
         return ("Write today's planetary-defense briefing from ASTRAEA. Call get_situation_report first; then "
                 "get_object for anything alerted, unusually close, or pending. Lead with what needs attention, give "
                 "distances in LD and km, say how fresh the data is, and keep it under 200 words. Change nothing.")
 
     @mcp.prompt(title="Review proposals")
     def review_proposals() -> str:
-        """Go through pending Watchlist Analyst proposals with the operator."""
+        """Go through pending Watchlist Analyst proposals with the user."""
         return ("List the pending Watchlist Analyst proposals (list_watchlist_proposals, detailed). For each, check "
                 "the object with get_object and recommend approve or reject with one sentence why. Do not approve "
                 "or reject anything until I confirm each one.")
@@ -416,7 +416,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
         note: Note | None = None,
         tags: Tags | None = None,
     ) -> Annotated[CallToolResult, v.WriteResult]:
-        """Add a stored object to the operator's watchlist. Only when the user asks to watch it. An object already
+        """Add a stored object to the user's watchlist. Only when the user asks to watch it. An object already
         watched is an error (its settings change through an update proposal)."""
         with _errors(), backend.catalog() as catalog:
             ref = _resolve(catalog, object)
@@ -436,7 +436,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
                                        "deterministic rules only.")] = True,
     ) -> Annotated[CallToolResult, v.AnalysisView]:
         """Look for objects worth watching (close, fast, large or hazardous passes) and store proposals for the
-        operator: "watch" for new objects, "update" for watched objects whose newest pass is more urgent. It never
+        user: "watch" for new objects, "update" for watched objects whose newest pass is more urgent. It never
         changes the watchlist itself. Passes already proposed are not proposed again, so re-running is safe. Can
         take up to a minute when the LLM investigates."""
         with _errors(), backend.analyst() as analyst:

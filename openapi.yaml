@@ -2,10 +2,11 @@ openapi: 3.1.0
 info:
   title: ASTRAEA Planetary Defense API
   version: 1.0.0
-  summary: Near-Earth objects, their close approaches and alerts, and the operator watchlist.
+  summary: Near-Earth objects, their close approaches and alerts, and each user's watchlist.
   description: |
     Read access to the near-Earth objects (NEOs) that the ingestion pipeline stores from
-    NASA NeoWs, and a watchlist that operators write to.
+    NASA NeoWs, and a watchlist per user (ADR 0015): the watchlist, `watched` flags, summary counts and
+    proposals are the signed-in user's own; objects, passes and alerts are shared.
 
     **Units.** Distances in kilometres (`*_km`), lunar distances (`*_ld`, NeoWs convention:
     1 LD = 1 AU / 389) or astronomical units (`*_au`); velocities in km/s; diameters in metres.
@@ -53,13 +54,13 @@ tags:
   - name: Objects
     description: Near-earth objects with their latest close approach, orbit and alerts.
   - name: Watchlist
-    description: Objects an operator has chosen to follow.
+    description: Objects the signed-in user has chosen to follow (each user has their own list, ADR 0015).
   - name: Summary
     description: Aggregates for dashboard KPIs.
   - name: Watchlist proposals
     description: |
       The Watchlist Analyst proposes objects worth watching (ADR 0004). It only ever creates
-      `pending` proposals; an object joins the watchlist only when an operator approves one.
+      `pending` proposals; an object joins the user's watchlist only when they approve one. Proposals are per user.
 paths:
   /auth/logout:
     post:

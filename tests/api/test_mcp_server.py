@@ -283,15 +283,19 @@ def test_without_the_right_token_nothing_is_answered(seeded):
             assert "neo-mcp --new-token" in r.json()["message"]
 
 
-def test_the_token_replaces_the_operator_login_only_for_mcp(seeded):
+def test_the_token_replaces_sign_in_only_for_mcp_and_acts_for_the_first_admin(seeded):
     from fastapi.testclient import TestClient
 
     from planetary_defense.config import McpConfig
+    from planetary_defense.infrastructure.user_repository import UserRepository
     from planetary_defense.mcp_server.http import new_token
 
-    from .test_auth import CONFIG
+    from .test_auth import ADMIN, CONFIG
 
     token, digest = new_token()
+    refused = over_http(api_with_mcp(seeded, McpConfig(digest), auth=CONFIG), token, "get_watchlist")
+    assert refused.is_error and "ACCESS_REVOKED" in refused.content[0].text  # type: ignore[union-attr]
+    UserRepository(seeded, admin_email=ADMIN).add(ADMIN, "admin")  # it acts for the first admin (ADR 0015)
     assert not over_http(api_with_mcp(seeded, McpConfig(digest), auth=CONFIG), token, "get_watchlist").is_error
     with TestClient(api_with_mcp(seeded, McpConfig(digest), auth=CONFIG)) as http:  # no cookie: the API says no
         assert http.get("/api/v1/summary", headers={"Authorization": f"Bearer {token}"}).status_code == 401
