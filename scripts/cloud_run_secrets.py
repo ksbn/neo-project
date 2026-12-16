@@ -5,8 +5,9 @@ makes sure the secret ``astraea-<setting>`` exists (stored in europe-west3 only)
 value changed, and lets the app's runtime account read it. Then it writes the settings *without* the secrets
 (for ``--env-vars-file``) and prints the ``--set-secrets`` argument (``KEY=astraea-key:latest,...``).
 
-The local file stays the one place you edit: an empty value means "not set" (e.g. emptying the demo hash ends
-the demo), so a secret is only referenced while the file has a value for it.
+The local file stays the one place you edit: an empty value means "not set", so a secret is only referenced
+while the file has a value for it. Settings of the removed password and demo logins (ADR 0014) are dropped, so a
+leftover password hash never becomes a plain setting.
 
 Secret values reach gcloud on stdin only: never on a command line, in a log, or on the terminal.
 
@@ -26,7 +27,10 @@ import yaml
 
 #: Settings that are credentials or would let someone in; everything else stays a plain setting.
 SECRET_KEYS: Final = ("DB_PASSWORD", "NASA_API_KEY", "GROQ_API_KEY", "TELEMETRY_OTLP_HEADERS",
-                      "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET", "AUTH_DEMO_PASSWORD_HASH", "MCP_TOKEN_SHA256")
+                      "AUTH_SESSION_SECRET", "AUTH_GOOGLE_CLIENT_SECRET", "MCP_TOKEN_SHA256")
+#: Settings of the password and demo logins that Google sign-in replaced (ADR 0014): never deployed again.
+REMOVED_KEYS: Final = frozenset({"AUTH_USERNAME", "AUTH_PASSWORD_HASH", "AUTH_DEMO_USERNAME",
+                                 "AUTH_DEMO_PASSWORD_HASH", "AUTH_DEMO_UNTIL", "AUTH_DEMO_ANALYSES_PER_HOUR"})
 LOCATION: Final = "europe-west3"  # the secrets stay in Frankfurt, like the app
 
 #: ``run(args, stdin) -> (exit code, stdout)``; gcloud in production, a fake in the tests.
@@ -38,7 +42,9 @@ def secret_name(key: str) -> str:
 
 
 def split(settings: Mapping[str, object]) -> tuple[dict[str, str], dict[str, str]]:
-    """``(plain settings, secrets with a value)``; a secret setting left empty is simply not set."""
+    """``(plain settings, secrets with a value)``; a secret setting left empty is simply not set, and removed
+    settings are left out."""
+    settings = {k: v for k, v in settings.items() if k not in REMOVED_KEYS}
     plain = {k: "" if v is None else str(v) for k, v in settings.items() if k not in SECRET_KEYS}
     secrets = {k: str(v) for k, v in settings.items() if k in SECRET_KEYS and v not in (None, "")}
     return plain, secrets

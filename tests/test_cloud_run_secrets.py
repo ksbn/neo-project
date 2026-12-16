@@ -46,16 +46,25 @@ class FakeSecretManager:
 
 
 SETTINGS = {"DB_HOST": "ep-x.eu-central-1.aws.neon.tech", "DB_PASSWORD": "pg-secret-value", "DB_SSLMODE": "require",
-            "AUTH_PASSWORD_HASH": "scrypt:16384:8:1:abc:def", "AUTH_SESSION_SECRET": "s" * 48,
-            "AUTH_DEMO_PASSWORD_HASH": "", "TELEMETRY_ENABLED": "false", "MCP_ENABLED": "false"}
+            "AUTH_GOOGLE_CLIENT_SECRET": "gcs-value-123", "AUTH_SESSION_SECRET": "s" * 48,
+            "AUTH_GOOGLE_CLIENT_ID": "x.apps.googleusercontent.com", "MCP_TOKEN_SHA256": "",
+            "TELEMETRY_ENABLED": "false", "MCP_ENABLED": "false"}
 
 
 def test_secrets_are_split_from_plain_settings_and_empty_means_not_set():
     plain, secrets = secrets_script.split(SETTINGS)
-    assert set(secrets) == {"DB_PASSWORD", "AUTH_PASSWORD_HASH", "AUTH_SESSION_SECRET"}
-    assert "AUTH_DEMO_PASSWORD_HASH" not in plain and "DB_PASSWORD" not in plain  # never a plain setting
+    assert set(secrets) == {"DB_PASSWORD", "AUTH_GOOGLE_CLIENT_SECRET", "AUTH_SESSION_SECRET"}
+    assert "MCP_TOKEN_SHA256" not in plain and "DB_PASSWORD" not in plain  # never a plain setting
     assert plain["DB_HOST"] == SETTINGS["DB_HOST"] and plain["TELEMETRY_ENABLED"] == "false"
-    assert secrets_script.secret_name("AUTH_DEMO_PASSWORD_HASH") == "astraea-auth-demo-password-hash"
+    assert plain["AUTH_GOOGLE_CLIENT_ID"] == "x.apps.googleusercontent.com"  # an ID, not a credential
+    assert secrets_script.secret_name("AUTH_GOOGLE_CLIENT_SECRET") == "astraea-auth-google-client-secret"
+
+
+def test_settings_of_the_removed_logins_are_never_deployed():
+    old = {**SETTINGS, "AUTH_USERNAME": "operator", "AUTH_PASSWORD_HASH": "scrypt:16384:8:1:abc:def",
+           "AUTH_DEMO_PASSWORD_HASH": "scrypt:1:2:3:4:5", "AUTH_DEMO_UNTIL": "01/03/2027"}
+    plain, secrets = secrets_script.split(old)
+    assert not {k for k in {*plain, *secrets} if k == "AUTH_USERNAME" or "PASSWORD_HASH" in k or "DEMO" in k}
 
 
 def test_a_first_sync_creates_each_secret_in_frankfurt_and_lets_only_the_app_read_it():
@@ -63,10 +72,11 @@ def test_a_first_sync_creates_each_secret_in_frankfurt_and_lets_only_the_app_rea
     _, secrets = secrets_script.split(SETTINGS)
     refs, report = secrets_script.sync(secrets, project=PROJECT, runtime_account=ACCOUNT, run=gcloud)
 
-    assert refs == ("DB_PASSWORD=astraea-db-password:latest,AUTH_PASSWORD_HASH=astraea-auth-password-hash:latest,"
+    assert refs == ("DB_PASSWORD=astraea-db-password:latest,"
+                    "AUTH_GOOGLE_CLIENT_SECRET=astraea-auth-google-client-secret:latest,"
                     "AUTH_SESSION_SECRET=astraea-auth-session-secret:latest")
     assert gcloud.stored["astraea-db-password"] == ["pg-secret-value"]
-    assert report == ["DB_PASSWORD: stored", "AUTH_PASSWORD_HASH: stored", "AUTH_SESSION_SECRET: stored"]
+    assert report == ["DB_PASSWORD: stored", "AUTH_GOOGLE_CLIENT_SECRET: stored", "AUTH_SESSION_SECRET: stored"]
     creates = [args for args, _ in gcloud.calls if args[2] == "create"]
     assert all(["--locations", "europe-west3"] == a[a.index("--locations"):a.index("--locations") + 2]
                for a in creates)
@@ -87,13 +97,14 @@ def test_values_travel_on_stdin_only():
 
 def test_a_new_version_only_when_the_value_changed():
     gcloud = FakeSecretManager({"astraea-db-password": ["pg-secret-value"],
-                                "astraea-auth-password-hash": ["scrypt:old"],
+                                "astraea-auth-google-client-secret": ["old-client-secret"],
                                 "astraea-auth-session-secret": ["s" * 48]})
     _, secrets = secrets_script.split(SETTINGS)
     _, report = secrets_script.sync(secrets, project=PROJECT, runtime_account=ACCOUNT, run=gcloud)
 
-    assert report == ["DB_PASSWORD: unchanged", "AUTH_PASSWORD_HASH: new version", "AUTH_SESSION_SECRET: unchanged"]
-    assert gcloud.stored["astraea-auth-password-hash"] == ["scrypt:old", "scrypt:16384:8:1:abc:def"]
+    assert report == ["DB_PASSWORD: unchanged", "AUTH_GOOGLE_CLIENT_SECRET: new version",
+                      "AUTH_SESSION_SECRET: unchanged"]
+    assert gcloud.stored["astraea-auth-google-client-secret"] == ["old-client-secret", "gcs-value-123"]
     assert gcloud.stored["astraea-db-password"] == ["pg-secret-value"]
 
 

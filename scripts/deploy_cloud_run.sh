@@ -7,8 +7,8 @@
 # Settings come from deploy/cloudrun.env.yaml (git-ignored; copy deploy/cloudrun.env.example.yaml). The secret
 # ones (passwords, keys, hashes) go to Google Secret Manager first (scripts/cloud_run_secrets.py), and Cloud Run
 # reads them from there; the rest are plain settings. Run it from the project's venv (it needs PyYAML).
-# The service is reachable without Google sign-in (--allow-unauthenticated) because the app has its own
-# operator login, which the image makes mandatory (AUTH_REQUIRED=true).
+# The service is reachable without Cloud Run's own access control (--allow-unauthenticated) because the app has
+# its own sign-in with Google for an allow-list (ADR 0014), which the image makes mandatory (AUTH_REQUIRED=true).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,8 +18,8 @@ ENV_FILE="deploy/cloudrun.env.yaml"
 
 command -v gcloud >/dev/null || { echo "Install the Google Cloud CLI first: https://cloud.google.com/sdk/docs/install" >&2; exit 2; }
 [ -f "$ENV_FILE" ] || { echo "Missing $ENV_FILE: copy deploy/cloudrun.env.example.yaml and fill it in." >&2; exit 2; }
-if grep -qE '^(DB_PASSWORD|AUTH_PASSWORD_HASH|AUTH_SESSION_SECRET): *""' "$ENV_FILE"; then
-    echo "$ENV_FILE still has empty DB_PASSWORD / AUTH_PASSWORD_HASH / AUTH_SESSION_SECRET." >&2
+if grep -qE '^(DB_PASSWORD|AUTH_SESSION_SECRET|AUTH_GOOGLE_CLIENT_ID|AUTH_GOOGLE_CLIENT_SECRET|AUTH_ADMIN_EMAIL|AUTH_PUBLIC_URL): *""' "$ENV_FILE"; then
+    echo "$ENV_FILE still has an empty DB_PASSWORD, AUTH_SESSION_SECRET or AUTH_GOOGLE_* / AUTH_ADMIN_EMAIL / AUTH_PUBLIC_URL." >&2
     exit 2
 fi
 if grep -qE '^DB_HOST: *"ep-example-' "$ENV_FILE"; then

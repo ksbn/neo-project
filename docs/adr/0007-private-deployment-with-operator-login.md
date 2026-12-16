@@ -1,6 +1,6 @@
 # ADR 0007: A private deployment with one operator login
 
-* Status: Accepted
+* Status: Superseded by [ADR 0014](0014-google-sign-in-with-an-allow-list.md) (sign-in with Google for an allow-list)
 * Date: 2026-11-29
 * Contract change: adds `POST /auth/login`, `POST /auth/logout`, `GET /auth/session`, the `sessionCookie`
   security scheme (required by every other operation), the `Unauthorized` (401) response on every

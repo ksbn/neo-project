@@ -17,6 +17,7 @@ from planetary_defense.domain.catalog import ObjectDetail, ObjectRow, Summary, W
 from planetary_defense.domain.models import AnomalyAlert, ApproachSummary, Severity
 from planetary_defense.domain.proposals import WatchlistProposal
 from planetary_defense.domain.units import au_to_ld, km_to_ld
+from planetary_defense.domain.users import Role, User
 
 NeoId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,20}$")]
 SeverityName = Literal["info", "watch", "warning", "critical"]
@@ -440,25 +441,53 @@ class AnalysisResultOut(_Out):
 
 
 # --------------------------------------------------------------------------- #
-# The operator login (ADR 0007)
+# Sign-in and the allow-list (ADR 0014)
 # --------------------------------------------------------------------------- #
-
-
-class LoginRequestIn(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    username: Annotated[str, Field(min_length=1, max_length=100)]
-    password: Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class SessionOut(_Out):
     auth_enabled: bool
-    username: str | None
+    email: str | None
+    role: Role | None
     expires_at: datetime | None
 
 
+class UserIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    email: Annotated[str, Field(min_length=3, max_length=254)]
+    role: Role = "user"
+
+
+class UserPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    role: Role | None = None
+    active: bool | None = None
+
+
+class UserOut(_Out):
+    id: str
+    email: str
+    role: Role
+    active: bool
+    signed_up: bool
+    created_at: datetime
+    last_sign_in_at: datetime | None
+
+    @classmethod
+    def of(cls, user: User) -> UserOut:
+        return cls(id=user.id, email=user.email, role=user.role, active=user.active, signed_up=user.signed_up,
+                   created_at=user.created_at, last_sign_in_at=user.last_sign_in_at)
+
+
+class UserListOut(_Out):
+    items: list[UserOut]
+
+
 ErrorCode = Literal["BAD_REQUEST", "NOT_FOUND", "ALREADY_WATCHED", "VALIDATION_FAILED", "UNKNOWN_OBJECT",
-                    "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "UNAUTHENTICATED", "INVALID_CREDENTIALS",
+                    "IDEMPOTENCY_KEY_REUSED", "INVALID_TRANSITION", "UNAUTHENTICATED", "FORBIDDEN", "USER_EXISTS",
+                    "PROTECTED_USER",
                     "RATE_LIMITED", "INTERNAL_ERROR", "STORAGE_UNAVAILABLE"]
 
 

@@ -1,0 +1,154 @@
+"""The ``users`` table: the allow-list of people who may sign in with Google (ADR 0014).
+
+An admin adds an email; the person's Google account is bound to that row at their first sign-in (by Google's
+account ID, ``google_sub``, which never changes), so later sign-ins match on the ID, not on the address. The first
+admin (``AUTH_ADMIN_EMAIL``) needs no row in advance: their first sign-in creates it, and every sign-in keeps it
+an active admin, so a deployment can't lock its admin out.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any, Final
+
+import psycopg
+
+from planetary_defense.domain.errors import NotFound, ProtectedUser, UserExists
+from planetary_defense.domain.users import Role, User
+from planetary_defense.infrastructure.repository import _storage_error
+
+_COLUMNS: Final = "id::text, email, role, active, created_at, last_sign_in_at, google_sub IS NOT NULL"
+
+
+def _user(row: Sequence[Any]) -> User:
+    return User(*row)
+
+
+def _uuid(user_id: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(user_id)
+    except ValueError:
+        return None
+
+
+class UserRepository:
+    def __init__(self, conn: psycopg.Connection, *, admin_email: str | None = None) -> None:
+        self._conn = conn
+        self._admin_email = admin_email
+
+    # ----------------------------------------------------------- reading
+
+    def get(self, user_id: str) -> User | None:
+        key = _uuid(user_id)
+        if key is None:
+            return None
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(f"SELECT {_COLUMNS} FROM users WHERE id = %s", (key,))
+                row = cur.fetchone()
+        except psycopg.Error as exc:
+            raise _storage_error("Reading a user", exc) from exc
+        return _user(row) if row else None
+
+    def all(self) -> list[User]:
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(f"SELECT {_COLUMNS} FROM users ORDER BY role, email")
+                return [_user(r) for r in cur.fetchall()]
+        except psycopg.Error as exc:
+            raise _storage_error("Listing users", exc) from exc
+
+    # ----------------------------------------------------------- signing in
+
+    def sign_in(self, google_sub: str, email: str, now: datetime) -> User | None:
+        """The account this Google identity belongs to, with its last sign-in set to ``now``; None if it isn't on
+        the allow-list. An inactive account is returned too (the caller refuses it), so it can be told apart.
+
+        ``email`` must be normalized and verified by Google. A known account follows its Google address if it
+        changes, unless another account already has that address.
+        """
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.execute(f"SELECT {_COLUMNS} FROM users WHERE google_sub = %s FOR UPDATE", (google_sub,))
+                row = cur.fetchone()
+                if row is None:  # first sign-in: claim the invitation for this address
+                    cur.execute(f"UPDATE users SET google_sub = %s WHERE email = %s AND google_sub IS NULL "
+                                f"RETURNING {_COLUMNS}", (google_sub, email))
+                    row = cur.fetchone()
+                if row is None and email == self._admin_email:
+                    cur.execute(f"INSERT INTO users (email, google_sub, role) VALUES (%s, %s, 'admin') "
+                                f"ON CONFLICT (email) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
+                    row = cur.fetchone()
+                if row is None:
+                    return None
+                user = _user(row)
+                cur.execute("UPDATE users SET last_sign_in_at = %s, "
+                            "email = CASE WHEN NOT EXISTS "
+                            "(SELECT 1 FROM users o WHERE o.email = %s AND o.id <> users.id) "
+                            "THEN %s ELSE email END "
+                            f"WHERE id = %s RETURNING {_COLUMNS}", (now, email, email, uuid.UUID(user.id)))
+                user = _user(cur.fetchone() or row)
+                if user.email == self._admin_email and (not user.active or user.role != "admin"):
+                    cur.execute(f"UPDATE users SET role = 'admin', active = TRUE WHERE id = %s "
+                                f"RETURNING {_COLUMNS}", (uuid.UUID(user.id),))
+                    user = _user(cur.fetchone() or row)
+                return user
+        except psycopg.Error as exc:
+            raise _storage_error("Signing in", exc) from exc
+
+    # ----------------------------------------------------------- the admin page
+
+    def add(self, email: str, role: Role) -> User:
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.execute(f"INSERT INTO users (email, role) VALUES (%s, %s) ON CONFLICT (email) DO NOTHING "
+                            f"RETURNING {_COLUMNS}", (email, role))
+                row = cur.fetchone()
+        except psycopg.Error as exc:
+            raise _storage_error("Adding a user", exc) from exc
+        if row is None:
+            raise UserExists(f"{email} is already on the list")
+        return _user(row)
+
+    def _protected(self, user: User, acting: str | None) -> str | None:
+        if user.email == self._admin_email:
+            return "The first admin (AUTH_ADMIN_EMAIL) always stays an active admin."
+        if user.id == acting:
+            return "You can't remove your own admin access; ask another admin."
+        return None
+
+    def update(self, user_id: str, *, role: Role | None, active: bool | None, acting: str | None) -> User:
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                key = _uuid(user_id)
+                cur.execute(f"SELECT {_COLUMNS} FROM users WHERE id = %s FOR UPDATE", (key,))
+                row = cur.fetchone() if key is not None else None
+                if row is None:
+                    raise NotFound("No such user")
+                user = _user(row)
+                demoted = (role is not None and role != "admin") or active is False
+                reason = self._protected(user, acting) if demoted else None
+                if reason:
+                    raise ProtectedUser(reason)
+                cur.execute(f"UPDATE users SET role = COALESCE(%s, role), active = COALESCE(%s, active) "
+                            f"WHERE id = %s RETURNING {_COLUMNS}", (role, active, key))
+                return _user(cur.fetchone() or row)
+        except psycopg.Error as exc:
+            raise _storage_error("Changing a user", exc) from exc
+
+    def delete(self, user_id: str, *, acting: str | None) -> None:
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                key = _uuid(user_id)
+                cur.execute(f"SELECT {_COLUMNS} FROM users WHERE id = %s FOR UPDATE", (key,))
+                row = cur.fetchone() if key is not None else None
+                if row is None:
+                    raise NotFound("No such user")
+                reason = self._protected(_user(row), acting)
+                if reason:
+                    raise ProtectedUser(reason.replace("remove your own admin access", "remove yourself"))
+                cur.execute("DELETE FROM users WHERE id = %s", (key,))
+        except psycopg.Error as exc:
+            raise _storage_error("Removing a user", exc) from exc

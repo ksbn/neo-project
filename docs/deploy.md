@@ -1,9 +1,9 @@
 # Deploying ASTRAEA privately (Cloud Run + Neon + GitHub Actions)
 
 The dashboard and API run on **Google Cloud Run**, the data lives in **Neon** (hosted Postgres), and
-**GitHub Actions** runs the pipeline and the Watchlist Analyst three times a day. Everything sits behind the
-operator login ([ADR 0007](adr/0007-private-deployment-with-operator-login.md)). Expected cost for one
-operator: $0, inside the free allowances (check them when you sign up; they change).
+**GitHub Actions** runs the pipeline and the Watchlist Analyst three times a day. Everything sits behind
+sign-in with Google for an allow-list of people ([ADR 0014](adr/0014-google-sign-in-with-an-allow-list.md)).
+Expected cost for a small team: $0, inside the free allowances (check them when you sign up; they change).
 
 ```
  browser ──HTTPS──▶ Cloud Run (neo-api, this repo's Dockerfile)  ──TLS──▶ Neon Postgres
@@ -11,7 +11,7 @@ operator: $0, inside the free allowances (check them when you sign up; they chan
  GitHub Actions cron (07:00, 11:00, 17:00 UTC): migrations ▸ neo-pipeline ▸ neo-analyst ──TLS──┘
 ```
 
-Secrets (database password, NASA and Groq keys, the login hash and secret) go into Neon, Cloud Run and
+Secrets (database password, NASA and Groq keys, the Google client secret, the session secret) go into Neon, Cloud Run and
 GitHub yourself. Never paste them into a chat, an issue or a commit.
 
 ## 1. Neon: the database
@@ -31,15 +31,16 @@ GitHub yourself. Never paste them into a chat, an issue or a commit.
 
    It refuses to run if the Neon database already has tables, and prints how many asteroids arrived.
 
-## 2. The operator login
+## 2. Sign-in
+
+People sign in with Google, and only those on ASTRAEA's list get in. Create the Google OAuth client as in
+section 9, and a session secret:
 
 ```bash
-neo-api --hash-password        # asks for the password (12+ characters) twice
+neo-api --new-session-secret   # prints AUTH_SESSION_SECRET=...
 ```
 
-It prints two lines, `AUTH_PASSWORD_HASH=scrypt:...` and `AUTH_SESSION_SECRET=...`. Keep them for step 3.
-The password itself is never stored. To change it later, run this again and redeploy; a new
-`AUTH_SESSION_SECRET` also signs out every open session.
+Keep both for step 3. A new `AUTH_SESSION_SECRET` later signs out every open session.
 
 ## 3. Google Cloud Run: the app
 
@@ -68,8 +69,8 @@ The password itself is never stored. To change it later, run this again and rede
    cp deploy/cloudrun.env.example.yaml deploy/cloudrun.env.yaml   # git-ignored
    ```
 
-   Edit `deploy/cloudrun.env.yaml`: the Neon values from step 1, your NASA and Groq keys, and the two values
-   from step 2.
+   Edit `deploy/cloudrun.env.yaml`: the Neon values from step 1, your NASA and Groq keys, and the sign-in values
+   from step 2 (section 9).
 4. Deploy (builds this repo's `Dockerfile` with Cloud Build, then starts the service):
 
    ```bash
@@ -85,8 +86,8 @@ it once by hand in the console: Artifact Registry → `cloud-run-source-deploy` 
 
 What the script sets: at most **one instance** and none when idle (cost stays at zero; the first request
 after a quiet spell takes a few seconds), 512 MiB, and `--allow-unauthenticated`. That last one only means
-Google doesn't put its own sign-in in front: the app's login protects everything, and the image refuses to
-start without it (`AUTH_REQUIRED=true` in the `Dockerfile`).
+Google doesn't put Cloud Run's own access control in front: the app's sign-in protects everything, and the image
+refuses to start without it (`AUTH_REQUIRED=true` in the `Dockerfile`).
 
 ## 4. GitHub Actions: the schedule
 
@@ -150,7 +151,7 @@ To switch telemetry off again, set `TELEMETRY_ENABLED` back to `"false"` and red
 ## 7. Optional: the MCP endpoint for agents
 
 `neo-api` can serve the MCP server for LLM agents at `/mcp` ([ADR 0010](adr/0010-mcp-server-for-llm-agents.md)).
-It has its own token, separate from the operator login, and opens nothing else.
+It has its own token, separate from the sign-in, and opens nothing else.
 
 1. On your Mac: `neo-mcp --new-token`. It prints two lines: the `Authorization: Bearer ...` header for the agent,
    and `MCP_TOKEN_SHA256=...` for the server. The token is shown once; keep it like a password.
@@ -176,7 +177,7 @@ To revoke access, create a new token and redeploy with its digest; the old token
 set `MCP_ENABLED` to `"false"` and redeploy.
 
 **ChatGPT and claude.ai (OAuth, [ADR 0013](adr/0013-oauth-for-the-mcp-endpoint.md))**: these accept no fixed
-token, so the app can also let agents sign in with OAuth; you approve each one, signed in as the operator.
+token, so the app can also let agents sign in with OAuth; you approve each one, signed in as an admin.
 
 1. In `deploy/cloudrun.env.yaml`, next to the settings above (the token can stay, for Claude Code and Cursor):
 
@@ -189,7 +190,7 @@ token, so the app can also let agents sign in with OAuth; you approve each one, 
 2. **claude.ai**: Settings → Connectors → Add custom connector → URL `https://astraea-....run.app/mcp`.
    **ChatGPT**: Settings → Apps & Connectors → Advanced → Developer mode on, then Create → the same URL, with
    OAuth as the authentication.
-3. The agent opens an ASTRAEA page: sign in as the operator (not the demo account, which can't approve) and
+3. The agent opens an ASTRAEA page: sign in with an admin's Google account (other users can't approve yet) and
    choose **Allow**. The page names the agent and what it will be able to do.
 4. Check: ask it "What's the situation in ASTRAEA?".
 
@@ -225,41 +226,51 @@ uses.
 `gcloud run services update-traffic astraea --region europe-west3 --to-revisions REVISION=100` (then
 `--to-latest` again once a fixed version is deployed, so later deploys move traffic).
 
-## 9. Optional: a demo login for visitors
+## 9. Sign-in with Google and the list of users (ADR 0014)
 
-A second, shared login for demos. It has the same rights as yours (visitors can watch objects, approve
-proposals and run the analyst on your Groq key) and its own password, and it can stop working on a date you
-choose. Your own login is unaffected by it.
+Only Google accounts on ASTRAEA's list can sign in. You are the first admin; you add everyone else.
 
-1. Make the demo password's hash (in the project's venv; it asks twice, at least 12 characters):
-   ```bash
-   neo-api --hash-password --demo
-   ```
-2. In `deploy/cloudrun.env.yaml`, paste the printed value and choose the last day:
+**Once: the Google OAuth client** (Google Cloud console, your project):
+
+1. **APIs & Services → OAuth consent screen** (Google Auth Platform → Branding / Audience): app name `ASTRAEA`,
+   your support email, user type **External**. Under Data access, add only the `openid` and `.../auth/userinfo.email`
+   scopes. Publish the app (Audience → Publish): with only these scopes Google doesn't need to review it, and in
+   "Testing" mode only the test users you list could sign in.
+2. **Clients → Create client → Web application**, name `ASTRAEA`. Authorised redirect URIs:
+   * `https://astraea-....run.app/api/v1/auth/google/callback` (your service's address)
+   * `http://localhost:8010/api/v1/auth/google/callback` (only if you want to try sign-in locally)
+3. Copy the client ID and client secret into `deploy/cloudrun.env.yaml` (never into a chat or a commit):
    ```yaml
-   AUTH_DEMO_USERNAME: "demo"
-   AUTH_DEMO_PASSWORD_HASH: "scrypt:16384:8:1:..."
-   AUTH_DEMO_UNTIL: "01/03/2027"
+   AUTH_GOOGLE_CLIENT_ID: "....apps.googleusercontent.com"
+   AUTH_GOOGLE_CLIENT_SECRET: "..."
+   AUTH_ADMIN_EMAIL: "your-google-address@example.org"
+   AUTH_PUBLIC_URL: "https://astraea-....run.app"
+   AUTH_SESSION_SECRET: "..."            # already there; keep it
+   AUTH_ANALYSES_PER_HOUR: "3"
    ```
-3. Apply it: `scripts/deploy_cloud_run.sh` (from an up-to-date `main`).
+   Delete the old `AUTH_USERNAME`, `AUTH_PASSWORD_HASH` and `AUTH_DEMO_*` lines (the script ignores them anyway).
+4. Run `scripts/deploy_cloud_run.sh` from an up-to-date `main`. The client secret goes to Secret Manager.
 
-Demo visitors together can run the analyst 3 times an hour (`AUTH_DEMO_ANALYSES_PER_HOUR`, 1 to 60), since each
-run may use your Groq quota; then they're told when to try again. Your own login is never limited by it.
+**Every day**: open the app, **Sign in with Google** with `AUTH_ADMIN_EMAIL`, then **Users** in the top bar. Add
+someone's Google email (as a user or an admin) and send them the link; they sign in with that Google account.
+**Pause** ends their access at once (and **Resume** gives it back); **Remove** takes them off the list. Nobody can
+pause, demote or remove the first admin or themselves.
 
-Give visitors the address, `demo` and the password. After `AUTH_DEMO_UNTIL` the demo login says the access has
-ended, and open demo sessions stop at midnight UTC. To end it earlier, set an earlier day (or empty the hash) and
-run the script again. A new password signs no one out by itself; an earlier day does. Everything visitors change
-is real: the log shows `Demo account demo signed in`, and you can undo watches and decisions afterwards.
+Users who aren't admins can run the analyst `AUTH_ANALYSES_PER_HOUR` times an hour each (each run may use your
+Groq quota); admins aren't limited. For now everyone shares one watchlist.
+
+ASTRAEA keeps per person only the email, Google's account ID, the role and the sign-in times. The log names
+people by ID (`User 1f0c… signed in (user)`), never by email.
 
 ## 10. Secrets in Secret Manager (ADR 0012)
 
-`scripts/deploy_cloud_run.sh` keeps the secret settings (database password, API keys, password hashes, the
-session secret, the telemetry header) in Google Secret Manager, stored in Frankfurt, and Cloud Run reads them
+`scripts/deploy_cloud_run.sh` keeps the secret settings (database password, API keys, the Google client secret,
+the session secret, the telemetry header) in Google Secret Manager, stored in Frankfurt, and Cloud Run reads them
 from there. They no longer appear in the service's settings in the console. Nothing changes in how you work: edit
 `deploy/cloudrun.env.yaml` and run the script (from the venv). It adds a secret version only when a value
 changed, and prints one line per secret (`stored`, `new version` or `unchanged`), never the value.
 
-Emptying a value in the file removes it from the app on the next run (that's how you end the demo early).
+Emptying a value in the file removes it from the app on the next run.
 
 **Once, after the first run with Secret Manager**: revisions made before it still hold the old plain values, and
 anyone with view access to the project can read them there. Delete the old revisions. It's safe: they serve no
@@ -271,7 +282,10 @@ gcloud run revisions delete REVISION_NAME --region europe-west3   # for each one
 ```
 
 For extra safety, change the values that were visible there afterwards (a new Groq or NASA key, a new session
-secret via `neo-api --hash-password`, which signs everyone out once), then run the script again.
+secret via `neo-api --new-session-secret`, which signs everyone out once), then run the script again.
+
+The old `astraea-auth-password-hash` and `astraea-auth-demo-password-hash` secrets are no longer used (ADR 0014).
+Once the Google sign-in works, delete them: `gcloud secrets delete astraea-auth-password-hash` (and the demo one).
 
 ## Updating the deployment
 
@@ -286,15 +300,18 @@ secret via `neo-api --hash-password`, which signs everyone out once), then run t
 
 * `https://...run.app/livez` and `https://...run.app/readyz` → `{"status":"ok"}` (the second one reaches Neon).
 * `https://...run.app/` → the login page; `https://...run.app/api/v1/summary` → `401` before signing in.
-* After signing in: the dashboard with your data, the video, and **Sign out** in the top bar.
-* Cloud Run → the service → **Logs**: `Operator operator signed in` (or `Demo account demo signed in`) on each
-  sign-in; nothing else noisy.
+* After signing in with Google: the dashboard with your data, the video, and **Users** and **Sign out** in the
+  top bar.
+* Cloud Run → the service → **Logs**: `User <id> signed in (admin)` on each sign-in; nothing else noisy.
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| The service doesn't start; logs say `AUTH_REQUIRED is true but AUTH_PASSWORD_HASH is not set` | The login values are missing from `deploy/cloudrun.env.yaml`. |
+| The service doesn't start; logs say `AUTH_REQUIRED is true but AUTH_GOOGLE_CLIENT_ID is not set` | The Google sign-in values are missing from `deploy/cloudrun.env.yaml` (section 9), e.g. right after this change was merged. Add them and run `scripts/deploy_cloud_run.sh`. |
+| Google shows `Error 400: redirect_uri_mismatch` | The client's redirect URIs must contain exactly `AUTH_PUBLIC_URL` + `/api/v1/auth/google/callback`. |
+| After Google: "This Google account isn't on the ASTRAEA list" | Add that exact email on the Users page (or sign in with `AUTH_ADMIN_EMAIL`). |
+| After Google: "Google sign-in didn't work" | The logs say why (`Google sign-in failed: ...`); usually a wrong client secret. |
 | `Could not connect to PostgreSQL` | A wrong Neon value, or `DB_SSLMODE` isn't `require`. |
 | `password authentication failed` although the password is right | `DB_HOST` is wrong (e.g. still the template's `ep-example-…`): Neon answers for any host in the region, then rejects the login. Use `PGHOST` from Connect → Parameters only. |
 | Cloud Build: `…-compute@developer.gserviceaccount.com does not have storage.objects.get access` | New projects don't grant the build account access to the uploaded source. Once: `gcloud projects add-iam-policy-binding PROJECT_ID --member="serviceAccount:PROJECT_NUMBER-compute@developer.gserviceaccount.com" --role="roles/run.builder"`, then deploy again. |
@@ -304,5 +321,5 @@ secret via `neo-api --hash-password`, which signs everyone out once), then run t
 | Proposals say "Rules decided: no LLM provider is configured" | `GROQ_API_KEY` is missing (Cloud Run env file for the button, GitHub secret for the schedule). |
 | Grafana Cloud stays empty; the app logs `Failed to export ... 401` | The header is wrong: build it from the Instance ID (not the stack name) and a token with the three `:write` scopes. |
 | `TELEMETRY_OTLP_HEADERS would be sent over plain http` | The endpoint starts with `http://`: use Grafana Cloud's `https://` endpoint. |
-| The app doesn't start: `MCP_ENABLED with the operator login needs MCP_TOKEN_SHA256` | Add the digest from `neo-mcp --new-token`, or set `MCP_ENABLED` to `"false"`. |
+| The app doesn't start: `MCP_ENABLED with sign-in needs MCP_TOKEN_SHA256` | Add the digest from `neo-mcp --new-token`, or set `MCP_ENABLED` to `"false"`. |
 | The agent gets `401` from `/mcp` | The header must be exactly `Authorization: Bearer <token>`, and the token must belong to the configured digest. |

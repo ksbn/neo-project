@@ -2,6 +2,8 @@
 
 * Status: Accepted
 * Date: 2026-12-12
+* Amended by [ADR 0014](0014-google-sign-in-with-an-allow-list.md): an admin, signed in with Google, approves
+  agents; the operator and demo accounts no longer exist.
 * Contract change: none to `openapi.yaml`. New public endpoints beside `/mcp` when `MCP_OAUTH=true`:
   `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/register`,
   `/authorize`, `/token`, `/revoke`, and the consent page `/oauth/consent` (behind the login). New settings

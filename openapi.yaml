@@ -29,10 +29,11 @@ info:
     `Idempotent-Replayed: true`) instead of creating a second entry; the same key with a
     different body is rejected with `422` (`IDEMPOTENCY_KEY_REUSED`). Keys are kept for 24 hours.
 
-    **Authentication** (ADR 0007). A deployed server is private: sign in with `POST /auth/login`,
-    which sets the `astraea_session` cookie (HttpOnly, Secure, SameSite=Strict, 12 hours); every
-    other operation then needs it and answers `401` (`UNAUTHENTICATED`) without it. A local server
-    started without an operator password needs no session.
+    **Authentication** (ADR 0014). A deployed server is private: people on its allow-list sign in with
+    Google in the browser (`/api/v1/auth/google`, outside this contract), which sets the `astraea_session`
+    cookie (HttpOnly, Secure, SameSite=Strict, 12 hours); every other operation then needs it and answers
+    `401` (`UNAUTHENTICATED`) without it. Managing the allow-list (`/users`) needs an admin (`403`
+    `FORBIDDEN` otherwise). A local server started without sign-in configured needs no session.
   contact:
     name: ASTRAEA maintainers
     url: https://github.com/ksbn/neo-project
@@ -46,7 +47,9 @@ security:
   - sessionCookie: []
 tags:
   - name: Auth
-    description: Signing the operator in and out (ADR 0007).
+    description: The current session and signing out (ADR 0014).
+  - name: Users
+    description: Who may sign in (the allow-list) and with which role; admins only (ADR 0014).
   - name: Objects
     description: Near-earth objects with their latest close approach, orbit and alerts.
   - name: Watchlist
@@ -58,49 +61,11 @@ tags:
       The Watchlist Analyst proposes objects worth watching (ADR 0004). It only ever creates
       `pending` proposals; an object joins the watchlist only when an operator approves one.
 paths:
-  /auth/login:
-    post:
-      tags: [Auth]
-      operationId: login
-      summary: Sign the operator in
-      description: |
-        Checks the operator's username and password and sets the `astraea_session` cookie. Attempts
-        are rate-limited per client. A wrong username and a wrong password get the same answer.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-      responses:
-        '204':
-          description: Signed in; the session cookie is set.
-          headers:
-            Set-Cookie:
-              description: |
-                `astraea_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`. Absent
-                when the server has no login configured (nothing to sign in to).
-              required: false
-              schema:
-                type: string
-            X-Request-ID:
-              $ref: '#/components/headers/X-Request-ID'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/InternalError'
   /auth/logout:
     post:
       tags: [Auth]
       operationId: logout
-      summary: Sign the operator out
+      summary: Sign out
       description: Clears the session cookie. Safe to call when not signed in.
       security: []
       responses:
@@ -139,6 +104,150 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: Everyone who may sign in
+      description: The allow-list, admins first, then by email. Admins only.
+      responses:
+        '200':
+          description: The users.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      tags: [Users]
+      operationId: addUser
+      summary: Let someone sign in
+      description: |
+        Adds a Google email to the allow-list. The person can sign in with that Google account from then on;
+        their account ID is bound at the first sign-in. An email already on the list is `409 USER_EXISTS`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: Added.
+          headers:
+            Location:
+              description: The new user, e.g. `/api/v1/users/{user_id}`.
+              schema:
+                type: string
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/UserConflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /users/{user_id}:
+    patch:
+      tags: [Users]
+      operationId: changeUser
+      summary: Change someone's role, or pause or resume their access
+      description: |
+        Pausing (`active: false`) signs the person out at once. The first admin (`AUTH_ADMIN_EMAIL`) always stays
+        an active admin, and nobody can demote or pause themselves (`409 PROTECTED_USER`).
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatch'
+      responses:
+        '200':
+          description: The changed user.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/UserConflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Users]
+      operationId: removeUser
+      summary: Remove someone from the allow-list
+      description: |
+        They are signed out at once and can't sign in again unless added back. The first admin and yourself
+        can't be removed (`409 PROTECTED_USER`).
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: Removed.
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/X-Request-ID'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/UserConflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /objects:
     get:
       tags: [Objects]
@@ -582,7 +691,7 @@ components:
       type: apiKey
       in: cookie
       name: astraea_session
-      description: Set by `POST /auth/login`; a signed session for the one operator account (ADR 0007).
+      description: Set after signing in with Google; a signed session for one user on the allow-list (ADR 0014).
   parameters:
     NeoReferenceId:
       name: neo_reference_id
@@ -686,6 +795,14 @@ components:
         minimum: 0
         maximum: 100000
         default: 0
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      description: A user's ID.
+      schema:
+        type: string
+        format: uuid
     ProposalId:
       name: proposal_id
       in: path
@@ -807,8 +924,7 @@ components:
             timestamp: '2026-11-22T19:40:00Z'
     Unauthorized:
       description: |
-        Not signed in or the session expired (`UNAUTHENTICATED`), or, for `POST /auth/login`, a wrong
-        username or password (`INVALID_CREDENTIALS`).
+        Not signed in, the session expired, or the account was paused or removed (`UNAUTHENTICATED`).
       headers:
         X-Request-ID:
           $ref: '#/components/headers/X-Request-ID'
@@ -819,6 +935,38 @@ components:
           example:
             code: UNAUTHENTICATED
             message: Sign in to continue.
+            details: []
+            request_id: 6f1c2a9e4b8d4c3e
+            timestamp: '2026-11-22T19:40:00Z'
+    Forbidden:
+      description: Signed in, but only an admin may do this (`FORBIDDEN`).
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: FORBIDDEN
+            message: Only an admin can manage who has access.
+            details: []
+            request_id: 6f1c2a9e4b8d4c3e
+            timestamp: '2026-11-22T19:40:00Z'
+    UserConflict:
+      description: |
+        The email is already on the list (`USER_EXISTS`), or the change would lock the admins out
+        (`PROTECTED_USER`).
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/X-Request-ID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: PROTECTED_USER
+            message: The first admin (AUTH_ADMIN_EMAIL) always stays an active admin.
             details: []
             request_id: 6f1c2a9e4b8d4c3e
             timestamp: '2026-11-22T19:40:00Z'
@@ -872,32 +1020,80 @@ components:
             request_id: 6f1c2a9e4b8d4c3e
             timestamp: '2026-11-22T19:40:00Z'
   schemas:
-    LoginRequest:
-      type: object
-      additionalProperties: false
-      required: [username, password]
-      properties:
-        username:
-          type: string
-          minLength: 1
-          maxLength: 100
-        password:
-          type: string
-          minLength: 1
-          maxLength: 200
-          format: password
     Session:
       type: object
-      required: [auth_enabled, username, expires_at]
+      required: [auth_enabled, email, role, expires_at]
       properties:
         auth_enabled:
           type: boolean
-          description: '`false` on a local server without an operator password: no sign-in needed.'
-        username:
+          description: '`false` on a local server without sign-in configured: no session needed.'
+        email:
           type: [string, 'null']
+        role:
+          oneOf:
+            - $ref: '#/components/schemas/Role'
+            - type: 'null'
         expires_at:
           type: [string, 'null']
           format: date-time
+    Role:
+      type: string
+      description: '`admin`: may manage the allow-list and connect agents. `user`: uses the dashboard.'
+      enum: [admin, user]
+    UserCreate:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: The Google account's email; stored in lower case.
+          examples: [name@example.org]
+        role:
+          $ref: '#/components/schemas/Role'
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+        active:
+          type: boolean
+          description: '`false` pauses access (and signs the person out); `true` resumes it.'
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, email, role, active, signed_up, created_at, last_sign_in_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        active:
+          type: boolean
+        signed_up:
+          type: boolean
+          description: Has signed in at least once.
+        created_at:
+          type: string
+          format: date-time
+        last_sign_in_at:
+          type: [string, 'null']
+          format: date-time
+    UserList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
     NeoReferenceId:
       type: string
       description: NASA's reference ID of a near-Earth object.
@@ -1686,7 +1882,9 @@ components:
             - IDEMPOTENCY_KEY_REUSED
             - INVALID_TRANSITION
             - UNAUTHENTICATED
-            - INVALID_CREDENTIALS
+            - FORBIDDEN
+            - USER_EXISTS
+            - PROTECTED_USER
             - RATE_LIMITED
             - INTERNAL_ERROR
             - STORAGE_UNAVAILABLE

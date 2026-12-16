@@ -21,8 +21,9 @@ from contract import SPEC, ContractClient, operations, parameter_schema, schema_
 
 def test_every_operation_in_the_contract_is_implemented_and_nothing_else_is():
     app = create_app(lambda: (_ for _ in ()).throw(AssertionError("no database needed")))  # type: ignore[arg-type]
+    # The Google sign-in redirects (include_in_schema=False) are browser navigation, not API operations.
     routed = {(m, r.path.removeprefix(PREFIX)) for r in app.routes if isinstance(r, APIRoute)
-              and r.path.startswith(PREFIX) for m in (r.methods or ())}
+              and r.path.startswith(PREFIX) and r.include_in_schema for m in (r.methods or ())}
     assert routed == operations()
 
 

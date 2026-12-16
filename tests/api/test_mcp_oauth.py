@@ -1,4 +1,4 @@
-"""OAuth for /mcp (ADR 0013): an agent registers, the operator approves it, it gets tokens and calls tools."""
+"""OAuth for /mcp (ADR 0013): an agent registers, an admin approves it, it gets tokens and calls tools."""
 
 from __future__ import annotations
 
@@ -13,15 +13,17 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from planetary_defense.api import auth as sessions
 from planetary_defense.api.app import create_app
 from planetary_defense.api.errors import RateLimiter
 from planetary_defense.config import McpConfig, Settings
 from planetary_defense.domain.errors import ConfigError
+from planetary_defense.infrastructure.user_repository import UserRepository
 from planetary_defense.mcp_server.http import new_token
 from planetary_defense.mcp_server.oauth import MAX_CLIENTS
 
 from .conftest import TODAY
-from .test_auth import CONFIG, DEMO_PASSWORD, HASH, NOW, PASSWORD, SECRET, WITH_DEMO
+from .test_auth import ADMIN, CONFIG, NOW, SETTINGS
 
 BASE = "http://localhost"
 CALLBACK = "https://agent.example/oauth/callback"
@@ -36,10 +38,29 @@ def app_for(conn: psycopg.Connection, *, auth=CONFIG, read_only: bool = False, t
                       login_limiter=RateLimiter(10_000, 1_000))
 
 
+class Browser(TestClient):
+    """A TestClient that knows the test database, so it can sign in as someone on the allow-list."""
+
+    conn: psycopg.Connection
+
+
+def browser(conn: psycopg.Connection, app) -> Browser:
+    client = Browser(app, base_url=BASE, follow_redirects=False)
+    client.conn = conn
+    return client
+
+
 @pytest.fixture
-def http(seeded) -> Iterator[TestClient]:
-    with TestClient(app_for(seeded), base_url=BASE, follow_redirects=False) as client:
+def http(seeded) -> Iterator[Browser]:
+    with browser(seeded, app_for(seeded)) as client:
         yield client
+
+
+def session_cookie(conn: psycopg.Connection, email: str = ADMIN, role: str = "admin") -> str:
+    """A session for this person, as signing in with Google would end (that flow is tested in test_auth.py)."""
+    repo = UserRepository(conn, admin_email=ADMIN)
+    user = next((u for u in repo.all() if u.email == email), None) or repo.add(email, role)  # type: ignore[arg-type]
+    return sessions.issue(CONFIG, NOW, user.id)[0]
 
 
 def pkce() -> tuple[str, str]:
@@ -66,8 +87,8 @@ def authorize(http: TestClient, client_id: str, challenge: str, state: str = "st
     return f"{target.path}?{target.query}"
 
 
-def sign_in(http: TestClient, username: str = "operator", password: str = PASSWORD) -> None:
-    assert http.post("/api/v1/auth/login", json={"username": username, "password": password}).status_code == 204
+def sign_in(http: Browser, email: str = ADMIN, role: str = "admin") -> None:
+    http.cookies.set(sessions.COOKIE, session_cookie(http.conn, email, role))
 
 
 def decide(http: TestClient, consent: str, decision: str = "allow", **headers: str):
@@ -81,7 +102,7 @@ def tokens(http: TestClient, client_id: str, code: str, verifier: str):
                                      "resource": f"{BASE}/mcp"})
 
 
-def connect(http: TestClient) -> tuple[str, dict]:
+def connect(http: Browser) -> tuple[str, dict]:
     """The whole flow, as ChatGPT or claude.ai does it; ``(client_id, token response)``."""
     client_id = register(http)
     verifier, challenge = pkce()
@@ -120,7 +141,7 @@ def test_agents_discover_where_to_sign_in_from_the_401(http):
 # --------------------------------------------------------------------------- the flow
 
 
-def test_an_agent_the_operator_allows_can_call_tools(http, caplog):
+def test_an_agent_an_admin_allows_can_call_tools(http, caplog):
     caplog.set_level("INFO")
     _, issued = connect(http)
     assert issued["access_token"].startswith("astraea_at_") and issued["refresh_token"].startswith("astraea_rt_")
@@ -128,10 +149,10 @@ def test_an_agent_the_operator_allows_can_call_tools(http, caplog):
 
     r = list_tools(http, issued["access_token"])
     assert r.status_code == 200 and "get_situation_report" in r.text
-    assert "Operator operator allowed MCP agent Test agent" in caplog.text
+    assert "allowed MCP agent Test agent" in caplog.text and ADMIN not in caplog.text
 
 
-def test_the_consent_page_needs_the_operator_and_cannot_be_framed(http):
+def test_the_consent_page_needs_an_admin_and_cannot_be_framed(http):
     client_id = register(http)
     consent = authorize(http, client_id, pkce()[1])
 
@@ -140,17 +161,17 @@ def test_the_consent_page_needs_the_operator_and_cannot_be_framed(http):
     sign_in(http)
     page = http.get(consent)
     assert page.status_code == 200 and "Test agent" in page.text and "agent.example" in page.text
-    assert "act as you" in page.text  # it says what the agent could do
+    assert "act as you" in page.text and ADMIN in page.text  # it says what the agent could do, and as whom
     assert page.headers["X-Frame-Options"] == "DENY" and "frame-ancestors 'none'" in page.headers[
         "Content-Security-Policy"]
 
 
-def test_the_demo_account_cannot_connect_agents(seeded):
-    with TestClient(app_for(seeded, auth=WITH_DEMO), base_url=BASE, follow_redirects=False) as http:
-        consent = authorize(http, register(http), pkce()[1])
-        sign_in(http, "demo", DEMO_PASSWORD)
-        assert http.get(consent).status_code == 403
-        assert decide(http, consent).status_code == 403
+def test_users_who_are_not_admins_cannot_connect_agents_yet(http):
+    consent = authorize(http, register(http), pkce()[1])
+    sign_in(http, "ada@example.org", "user")
+    page = http.get(consent)
+    assert page.status_code == 403 and "Only an admin" in page.text
+    assert decide(http, consent).status_code == 403
 
 
 def test_a_denied_agent_is_told_so(http):
@@ -231,19 +252,19 @@ def test_registration_is_bounded(seeded):
 
 
 def test_oauth_settings():
-    base = {"MCP_ENABLED": "true", "AUTH_PASSWORD_HASH": HASH, "AUTH_SESSION_SECRET": SECRET}
+    base = {"MCP_ENABLED": "true", **SETTINGS}
     config = Settings({**base, "MCP_OAUTH": "true", "MCP_PUBLIC_URL": "https://astraea-x.a.run.app/"}).mcp()
     assert config is not None and config.public_url == "https://astraea-x.a.run.app" and config.token_sha256 is None
     for url in ("", "astraea-x.a.run.app", "http://astraea-x.a.run.app", "https://astraea-x.a.run.app/mcp"):
         with pytest.raises(ConfigError, match="MCP_PUBLIC_URL"):
             Settings({**base, "MCP_OAUTH": "true", "MCP_PUBLIC_URL": url}).mcp()
-    with pytest.raises(ConfigError, match="operator login"):
+    with pytest.raises(ConfigError, match="needs sign-in"):
         Settings({"MCP_ENABLED": "true", "MCP_OAUTH": "true", "MCP_PUBLIC_URL": "https://a.run.app"}).mcp()
     with pytest.raises(ConfigError, match="MCP_TOKEN_SHA256"):  # still: a private app's /mcp is never open
         Settings(base).mcp()
 
 
-def test_the_operator_lists_and_forgets_agents(http, seeded):
+def test_agents_are_listed_and_forgotten(http, seeded):
     from planetary_defense.mcp_server.oauth import OAuthStore
 
     client_id, issued = connect(http)
@@ -257,7 +278,7 @@ def test_the_operator_lists_and_forgets_agents(http, seeded):
 
 def test_the_sdks_own_oauth_client_connects_end_to_end(seeded):
     """The MCP SDK's reference OAuth client (discovery, registration, PKCE, tokens) against this server; the
-    operator's browser signs in and allows it in between."""
+    admin's browser, signed in, allows it in between."""
     import json
 
     import anyio
@@ -287,13 +308,13 @@ def test_the_sdks_own_oauth_client_connects_end_to_end(seeded):
         async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
             self.client = client_info
 
-    async def operator_browser(authorization_url: str) -> None:
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE) as browser:
-            consent = (await browser.get(authorization_url)).headers["location"]
-            await browser.post("/api/v1/auth/login", json={"username": "operator", "password": PASSWORD})
+    async def admin_browser(authorization_url: str) -> None:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE,
+                                      cookies={sessions.COOKIE: session_cookie(seeded)}) as admin:
+            consent = (await admin.get(authorization_url)).headers["location"]
             request = parse_qs(urlsplit(consent).query)["request"][0]
-            assert "SDK client" in (await browser.get(consent)).text
-            back = await browser.post("/oauth/consent", data={"request": request, "decision": "allow"})
+            assert "SDK client" in (await admin.get(consent)).text
+            back = await admin.post("/oauth/consent", data={"request": request, "decision": "allow"})
             query = parse_qs(urlsplit(back.headers["location"]).query)
             answer.update(code=query["code"][0], state=(query.get("state") or [None])[0])
 
@@ -303,7 +324,7 @@ def test_the_sdks_own_oauth_client_connects_end_to_end(seeded):
     memory = Memory()
     auth = OAuthClientProvider(f"{BASE}/mcp", OAuthClientMetadata(
         client_name="SDK client", redirect_uris=[AnyUrl(CALLBACK)], grant_types=["authorization_code", "refresh_token"],
-        response_types=["code"], token_endpoint_auth_method="none"), memory, operator_browser, callback)
+        response_types=["code"], token_endpoint_auth_method="none"), memory, admin_browser, callback)
 
     async def go():
         async with app.router.lifespan_context(app), \

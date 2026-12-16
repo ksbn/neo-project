@@ -16,17 +16,14 @@
   </div>
   <div class="horizon" aria-hidden="true"></div>
   <main class="login-wrap">
-    <form id="login" class="panel login-card" novalidate>
+    <section id="login" class="panel login-card">
       <div class="brand"><span class="logo" aria-hidden="true"></span><b>ASTRAEA</b></div>
       <h1>Planetary Defense Command</h1>
-      <p class="muted">Private dashboard. Sign in to continue.</p>
-      <label class="field"><span class="label">Username</span>
-        <input id="username" name="username" autocomplete="username" required autofocus></label>
-      <label class="field"><span class="label">Password</span>
-        <input id="password" name="password" type="password" autocomplete="current-password" required></label>
+      <p class="muted">Private dashboard, by invitation. Sign in with the Google account an admin added.</p>
       <div id="login-error" role="alert"></div>
-      <button class="btn primary" type="submit">Sign in</button>
-    </form>
+      <a id="google" class="btn primary" href="/api/v1/auth/google">Sign in with Google</a>
+      <p class="muted small">ASTRAEA keeps only your email, your role and when you last signed in.</p>
+    </section>
   </main>
 </body>
 </html>

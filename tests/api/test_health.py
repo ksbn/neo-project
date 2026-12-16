@@ -8,13 +8,11 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from planetary_defense.api import auth as sessions
 from planetary_defense.api.app import create_app
 from planetary_defense.config import AuthConfig
 from planetary_defense.domain.errors import StorageError
 
-LOGIN = AuthConfig("operator", sessions.hash_password("pw", salt=b"0123456789abcdef"), "s" * 48,
-                   session_hours=12, cookie_secure=False)
+from .test_auth import CONFIG as LOGIN
 
 
 def no_database() -> AbstractContextManager[psycopg.Connection]:

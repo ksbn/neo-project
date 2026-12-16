@@ -10,7 +10,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Final, Literal, Self
 
@@ -82,44 +82,26 @@ class LlmConfig:
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """The operator account of a private deployment (ADR 0007), and optionally a shared demo account.
+    """Sign-in with Google for a private deployment (ADR 0014): only accounts on the allow-list (the ``users``
+    table) get in; ``admin_email`` is the first admin, who needs no invitation."""
 
-    The demo account has the operator's rights, its own password, and may end on a date (``demo_until``, the
-    last day it works, inclusive, in UTC): then it can't sign in and its open sessions end.
-    """
-
-    username: str
-    password_hash: str = field(repr=False)   # scrypt, from `neo-api --hash-password`; never the password
     session_secret: str = field(repr=False)  # signs the session cookies; rotating it signs everyone out
+    google_client_id: str
+    google_client_secret: str = field(repr=False)
+    admin_email: str
+    public_url: str                          # where Google sends the browser back: {public_url}/api/v1/auth/...
     session_hours: float = 12.0
     cookie_secure: bool = True               # false only for local http testing
-    demo_username: str | None = None
-    demo_password_hash: str = field(default="", repr=False)
-    demo_until: date | None = None
-    demo_analyses_per_hour: int = 3          # analyst runs (the operator's LLM quota), all visitors together
-
-    def accounts(self) -> tuple[tuple[str, str], ...]:
-        """``(username, password hash)`` of every account that may sign in."""
-        demo = ((self.demo_username, self.demo_password_hash),) if self.demo_username else ()
-        return ((self.username, self.password_hash), *demo)
-
-    def ends_at(self, username: str) -> datetime | None:
-        """When the account stops working: the demo account after ``demo_until``; None for no end."""
-        if username != self.demo_username or self.demo_until is None:
-            return None
-        return datetime.combine(self.demo_until + timedelta(days=1), time(), UTC)
+    analyses_per_hour: int = 3               # analyst runs per user (each can spend the LLM quota); admins: no limit
 
 
-def _day(raw: str, name: str) -> date | None:
-    """A date written 2027-03-01 or 01/03/2027; None when empty."""
-    if not raw:
-        return None
-    for parse in (date.fromisoformat, lambda text: datetime.strptime(text, "%d/%m/%Y").date()):
-        try:
-            return parse(raw)
-        except ValueError:
-            continue
-    raise ConfigError(f"{name} must be a date like 01/03/2027 or 2027-03-01 (got {raw!r})")
+def _public_url(raw: str) -> str | None:
+    """An https origin without a path, or http on localhost; None if it is neither."""
+    url = raw.strip().rstrip("/")
+    if re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", url) or re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+                                                                          url):
+        return url
+    return None
 
 
 def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -220,24 +202,37 @@ class Settings:
         return (self.env.get("BRIEFING_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     def auth(self) -> AuthConfig | None:
-        """The operator login, or None when no password is configured (local development: the API is open).
+        """Sign-in with Google (ADR 0014), or None when it isn't configured (local development: the API is open).
 
         Raises:
-            ConfigError: AUTH_REQUIRED is true but the login isn't configured, or a setting is invalid.
+            ConfigError: AUTH_REQUIRED is true (as in the deployed image) but sign-in isn't configured, or a setting
+                is invalid.
         """
         env = {k: (v or "").strip() for k, v in self.env.items()}
-        required = _flag(env, "AUTH_REQUIRED", False)
-        password_hash = env.get("AUTH_PASSWORD_HASH", "")
-        if not password_hash:
-            if required:
-                raise ConfigError("AUTH_REQUIRED is true but AUTH_PASSWORD_HASH is not set "
-                                  "(create it with `neo-api --hash-password`)")
+        client_id = env.get("AUTH_GOOGLE_CLIENT_ID", "")
+        if not client_id:
+            if _flag(env, "AUTH_REQUIRED", False):
+                raise ConfigError("AUTH_REQUIRED is true but AUTH_GOOGLE_CLIENT_ID is not set: create a Google "
+                                  "OAuth client (docs/deploy.md, sign-in with Google)")
             return None
-        if not password_hash.startswith("scrypt:") or password_hash.count(":") != 5:
-            raise ConfigError("AUTH_PASSWORD_HASH is not a hash from `neo-api --hash-password`")
+        if not client_id.endswith(".apps.googleusercontent.com"):
+            raise ConfigError("AUTH_GOOGLE_CLIENT_ID must be a Google OAuth client ID "
+                              "(...apps.googleusercontent.com)")
+        client_secret = env.get("AUTH_GOOGLE_CLIENT_SECRET", "")
+        if not client_secret:
+            raise ConfigError("AUTH_GOOGLE_CLIENT_SECRET is not set (the Google OAuth client's secret)")
+        from planetary_defense.domain.users import normalize_email
+
+        admin_email = normalize_email(env.get("AUTH_ADMIN_EMAIL", ""))
+        if admin_email is None:
+            raise ConfigError("AUTH_ADMIN_EMAIL must be the first admin's Google email address")
+        public_url = _public_url(env.get("AUTH_PUBLIC_URL", ""))
+        if public_url is None:
+            raise ConfigError("AUTH_PUBLIC_URL must be the app's address, e.g. https://astraea-....run.app "
+                              "(no path; http only for localhost)")
         secret = env.get("AUTH_SESSION_SECRET", "")
         if len(secret) < 32:
-            raise ConfigError("AUTH_SESSION_SECRET must be at least 32 characters (`neo-api --hash-password` "
+            raise ConfigError("AUTH_SESSION_SECRET must be at least 32 characters (`neo-api --new-session-secret` "
                               "prints one)")
         try:
             hours = float(env.get("AUTH_SESSION_HOURS") or 12)
@@ -245,31 +240,21 @@ class Settings:
             raise ConfigError("AUTH_SESSION_HOURS must be a number of hours") from None
         if not 0 < hours <= 24 * 30:
             raise ConfigError("AUTH_SESSION_HOURS must be between 0 and 720")
-        username = env.get("AUTH_USERNAME") or "operator"
-        demo_hash = env.get("AUTH_DEMO_PASSWORD_HASH", "")
-        demo_username, demo_until = None, None
-        if demo_hash:
-            if not demo_hash.startswith("scrypt:") or demo_hash.count(":") != 5:
-                raise ConfigError("AUTH_DEMO_PASSWORD_HASH is not a hash from `neo-api --hash-password --demo`")
-            demo_username = env.get("AUTH_DEMO_USERNAME") or "demo"
-            if demo_username == username:
-                raise ConfigError("AUTH_DEMO_USERNAME must differ from AUTH_USERNAME")
-            demo_until = _day(env.get("AUTH_DEMO_UNTIL", ""), "AUTH_DEMO_UNTIL")
         try:
-            analyses = int(env.get("AUTH_DEMO_ANALYSES_PER_HOUR") or 3)
+            analyses = int(env.get("AUTH_ANALYSES_PER_HOUR") or 3)
         except ValueError:
-            raise ConfigError("AUTH_DEMO_ANALYSES_PER_HOUR must be a whole number") from None
+            raise ConfigError("AUTH_ANALYSES_PER_HOUR must be a whole number") from None
         if not 1 <= analyses <= 60:
-            raise ConfigError("AUTH_DEMO_ANALYSES_PER_HOUR must be between 1 and 60")
-        return AuthConfig(username, password_hash, secret, hours, _flag(env, "AUTH_COOKIE_SECURE", True),
-                          demo_username, demo_hash, demo_until, analyses)
+            raise ConfigError("AUTH_ANALYSES_PER_HOUR must be between 1 and 60")
+        return AuthConfig(secret, client_id, client_secret, admin_email, public_url, hours,
+                          _flag(env, "AUTH_COOKIE_SECURE", True), analyses)
 
     def mcp(self) -> McpConfig | None:
         """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.
 
         Raises:
-            ConfigError: the token digest is malformed, or the app has an operator login (AUTH_REQUIRED or a
-                password hash) but no MCP_TOKEN_SHA256: a private app's MCP endpoint is never open.
+            ConfigError: the token digest is malformed, or the app has sign-in (AUTH_REQUIRED or a
+                Google client ID) but no MCP_TOKEN_SHA256: a private app's MCP endpoint is never open.
         """
         env = {k: (v or "").strip() for k, v in self.env.items()}
         if not _flag(env, "MCP_ENABLED", False):
@@ -277,19 +262,17 @@ class Settings:
         digest = env.get("MCP_TOKEN_SHA256", "").lower() or None
         if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ConfigError("MCP_TOKEN_SHA256 must be 64 hex characters (create it with `neo-mcp --new-token`)")
-        private = _flag(env, "AUTH_REQUIRED", False) or bool(env.get("AUTH_PASSWORD_HASH"))
+        private = _flag(env, "AUTH_REQUIRED", False) or bool(env.get("AUTH_GOOGLE_CLIENT_ID"))
         public_url = None
         if _flag(env, "MCP_OAUTH", False):
-            public_url = env.get("MCP_PUBLIC_URL", "").rstrip("/")
-            local = re.fullmatch(r"http://(localhost|127\.0\.0\.1)(:\d+)?", public_url)
-            if not (re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", public_url) or local):
+            public_url = _public_url(env.get("MCP_PUBLIC_URL", ""))
+            if public_url is None:
                 raise ConfigError("MCP_OAUTH needs MCP_PUBLIC_URL, the app's address, e.g. "
                                   "https://astraea-....run.app (no path)")
-            if not env.get("AUTH_PASSWORD_HASH"):
-                raise ConfigError("MCP_OAUTH needs the operator login (AUTH_PASSWORD_HASH): the operator approves "
-                                  "each agent")
+            if not env.get("AUTH_GOOGLE_CLIENT_ID"):
+                raise ConfigError("MCP_OAUTH needs sign-in (AUTH_GOOGLE_CLIENT_ID): an admin approves each agent")
         if digest is None and public_url is None and private:
-            raise ConfigError("MCP_ENABLED with the operator login needs MCP_TOKEN_SHA256 "
+            raise ConfigError("MCP_ENABLED with sign-in needs MCP_TOKEN_SHA256 "
                               "(create it with `neo-mcp --new-token`) or MCP_OAUTH")
         return McpConfig(digest, _flag(env, "MCP_READ_ONLY", False), public_url)
 
