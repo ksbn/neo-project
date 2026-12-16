@@ -16,7 +16,7 @@ from typing import Any, Final
 import psycopg
 
 from planetary_defense.domain.errors import NotFound, ProtectedUser, UserExists
-from planetary_defense.domain.users import Role, User
+from planetary_defense.domain.users import Role, User, email_key
 from planetary_defense.infrastructure.repository import _storage_error
 
 _COLUMNS: Final = "id::text, email, role, active, created_at, last_sign_in_at, google_sub IS NOT NULL"
@@ -36,7 +36,10 @@ def _uuid(user_id: str) -> uuid.UUID | None:
 class UserRepository:
     def __init__(self, conn: psycopg.Connection, *, admin_email: str | None = None) -> None:
         self._conn = conn
-        self._admin_email = admin_email
+        self._admin_key = email_key(admin_email) if admin_email else None
+
+    def _is_first_admin(self, email: str) -> bool:
+        return self._admin_key is not None and email_key(email) == self._admin_key
 
     # ----------------------------------------------------------- reading
 
@@ -74,23 +77,23 @@ class UserRepository:
                 cur.execute(f"SELECT {_COLUMNS} FROM users WHERE google_sub = %s FOR UPDATE", (google_sub,))
                 row = cur.fetchone()
                 if row is None:  # first sign-in: claim the invitation for this address
-                    cur.execute(f"UPDATE users SET google_sub = %s WHERE email = %s AND google_sub IS NULL "
-                                f"RETURNING {_COLUMNS}", (google_sub, email))
+                    cur.execute(f"UPDATE users SET google_sub = %s WHERE email_key = %s AND google_sub IS NULL "
+                                f"RETURNING {_COLUMNS}", (google_sub, email_key(email)))
                     row = cur.fetchone()
-                if row is None and email == self._admin_email:
+                if row is None and self._is_first_admin(email):
                     cur.execute(f"INSERT INTO users (email, google_sub, role) VALUES (%s, %s, 'admin') "
-                                f"ON CONFLICT (email) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
+                                f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
                     row = cur.fetchone()
                 if row is None:
                     return None
                 user = _user(row)
                 cur.execute("UPDATE users SET last_sign_in_at = %s, "
                             "email = CASE WHEN NOT EXISTS "
-                            "(SELECT 1 FROM users o WHERE o.email = %s AND o.id <> users.id) "
+                            "(SELECT 1 FROM users o WHERE o.email_key = %s AND o.id <> users.id) "
                             "THEN %s ELSE email END "
-                            f"WHERE id = %s RETURNING {_COLUMNS}", (now, email, email, uuid.UUID(user.id)))
+                            f"WHERE id = %s RETURNING {_COLUMNS}", (now, email_key(email), email, uuid.UUID(user.id)))
                 user = _user(cur.fetchone() or row)
-                if user.email == self._admin_email and (not user.active or user.role != "admin"):
+                if self._is_first_admin(user.email) and (not user.active or user.role != "admin"):
                     cur.execute(f"UPDATE users SET role = 'admin', active = TRUE WHERE id = %s "
                                 f"RETURNING {_COLUMNS}", (uuid.UUID(user.id),))
                     user = _user(cur.fetchone() or row)
@@ -103,7 +106,7 @@ class UserRepository:
     def add(self, email: str, role: Role) -> User:
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute(f"INSERT INTO users (email, role) VALUES (%s, %s) ON CONFLICT (email) DO NOTHING "
+                cur.execute(f"INSERT INTO users (email, role) VALUES (%s, %s) ON CONFLICT (email_key) DO NOTHING "
                             f"RETURNING {_COLUMNS}", (email, role))
                 row = cur.fetchone()
         except psycopg.Error as exc:
@@ -113,7 +116,7 @@ class UserRepository:
         return _user(row)
 
     def _protected(self, user: User, acting: str | None) -> str | None:
-        if user.email == self._admin_email:
+        if self._is_first_admin(user.email):
             return "The first admin (AUTH_ADMIN_EMAIL) always stays an active admin."
         if user.id == acting:
             return "You can't remove your own admin access; ask another admin."

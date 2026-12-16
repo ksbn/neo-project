@@ -253,6 +253,7 @@ Only Google accounts on ASTRAEA's list can sign in. You are the first admin; you
 
 **Every day**: open the app, **Sign in with Google** with `AUTH_ADMIN_EMAIL`, then **Users** in the top bar. Add
 someone's Google email (as a user or an admin) and send them the link; they sign in with that Google account.
+Gmail addresses match with or without dots (`a.b@gmail.com` is `ab@gmail.com`), as in Gmail itself.
 **Pause** ends their access at once (and **Resume** gives it back); **Remove** takes them off the list. Nobody can
 pause, demote or remove the first admin or themselves.
 

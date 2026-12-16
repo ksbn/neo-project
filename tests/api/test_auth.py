@@ -570,3 +570,45 @@ def test_after_signing_in_only_paths_on_this_site_are_followed_in_the_browser_to
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == list(cases.values())
     assert all(sessions.safe_next(raw) == safe for raw, safe in cases.items())  # the server agrees
+
+
+# --------------------------------------------------------------------------- Gmail addresses (dots don't count)
+
+
+@pytest.mark.parametrize(("email", "key"), [
+    ("jane.q.doe@gmail.com", "janeqdoe@gmail.com"), ("a.b.c@googlemail.com", "abc@gmail.com"),
+    ("abc@gmail.com", "abc@gmail.com"), ("first.last@example.org", "first.last@example.org"),
+])
+def test_gmail_addresses_that_reach_one_inbox_share_a_key(email, key):
+    from planetary_defense.domain.users import email_key
+
+    assert email_key(email) == key
+
+
+def test_the_key_in_python_and_in_postgres_agree(seeded):
+    from planetary_defense.domain.users import email_key
+
+    for email in ("jane.q.doe@gmail.com", "x.y@googlemail.com", "first.last@example.org"):
+        row = seeded.execute("INSERT INTO users (email) VALUES (%s) RETURNING email_key", (email,)).fetchone()
+        assert row is not None and row[0] == email_key(email)
+
+
+def test_the_first_admin_matches_whatever_dots_google_returns(seeded, clock, google):
+    config = AuthConfig(SECRET, CLIENT_ID, "x", "jane.q.doe@gmail.com", BASE, cookie_secure=False)
+    api = client_for(private_app(seeded, clock, google, config))
+    assert sign_in(api, google, "janeqdoe@gmail.com", sub="g-first").status_code == 200
+    assert api.get("/auth/session").json()["role"] == "admin"
+    me = user_id(api, "janeqdoe@gmail.com")
+    r = api.patch("/users/{user_id}", path_params={"user_id": me}, json={"active": False})
+    assert r.status_code == 409 and "AUTH_ADMIN_EMAIL" in r.json()["message"]  # still the protected first admin
+
+
+def test_an_invited_gmail_address_matches_without_its_dots(admin, seeded, clock, google):
+    add_user(admin, "Bob.Smith@gmail.com")
+    r = admin.post("/users", json={"email": "bobsmith@googlemail.com"})  # the same inbox
+    assert r.status_code == 409 and r.json()["code"] == "USER_EXISTS"
+    bob = client_for(private_app(seeded, clock, google))
+    assert sign_in(bob, google, "bobsmith@gmail.com", sub="g-bob").status_code == 200
+    assert add_user(admin, "first.last@example.org")["email"] == "first.last@example.org"
+    other = client_for(private_app(seeded, clock, google))  # outside Gmail, dots are part of the address
+    assert refusal(sign_in(other, google, "firstlast@example.org")) == "not_invited"

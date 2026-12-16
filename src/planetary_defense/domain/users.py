@@ -20,6 +20,16 @@ def normalize_email(raw: str) -> str | None:
     return email if len(email) <= 254 and _EMAIL.fullmatch(email) else None
 
 
+_GMAIL: Final = frozenset({"gmail.com", "googlemail.com"})
+
+
+def email_key(email: str) -> str:
+    """The form two addresses of one inbox share, for a normalized ``email``: Gmail ignores dots before the @, and
+    googlemail.com is gmail.com. Matches the ``users.email_key`` column (migration 20261216180000)."""
+    name, _, domain = email.partition("@")
+    return f"{name.replace('.', '')}@gmail.com" if domain in _GMAIL else email
+
+
 @dataclass(frozen=True)
 class User:
     id: str

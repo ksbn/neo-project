@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +46,6 @@ def test_the_deploy_script_keeps_cost_and_exposure_bounded():
     script = read("scripts/deploy_cloud_run.sh")
     for flag in ("--min-instances 0", "--max-instances 1", "--env-vars-file", "--allow-unauthenticated"):
         assert flag in script, flag
-    assert "DB_PASSWORD|AUTH_SESSION_SECRET|AUTH_GOOGLE_CLIENT_ID" in script  # refuses empty sign-in values
     assert "^DB_HOST: *\"ep-example-" in script  # nor with the template's example database host
 
 
@@ -205,3 +207,35 @@ def test_the_setup_lets_only_this_repositorys_main_branch_deploy():
     assert "REPO=ksbn/neo-project" in setup
     assert "keys create" not in setup  # no service account key, ever
     assert "scripts/setup_github_deploy.sh" in read("docs/deploy.md")
+
+
+FILLED = {"DB_PASSWORD": '"pg"', "AUTH_SESSION_SECRET": '"' + "s" * 48 + '"',
+          "AUTH_GOOGLE_CLIENT_ID": '"x.apps.googleusercontent.com"', "AUTH_GOOGLE_CLIENT_SECRET": "gcs",
+          "AUTH_ADMIN_EMAIL": "'admin@example.org'", "AUTH_PUBLIC_URL": '"https://astraea.example.run.app"'}
+
+
+def run_deploy(tmp_path: Path, settings: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """The deploy script up to its settings checks, with this settings file and a stand-in gcloud."""
+    env_file = tmp_path / "cloudrun.env.yaml"
+    env_file.write_text("".join(f"{k}: {v}\n" for k, v in settings.items()) + 'DB_HOST: "ep-example-x"\n')
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gcloud").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "gcloud").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "ENV_FILE": str(env_file)}
+    return subprocess.run(["bash", str(ROOT / "scripts/deploy_cloud_run.sh")], capture_output=True, text=True,
+                          env=env, timeout=30)
+
+
+@pytest.mark.parametrize("change", [{"AUTH_GOOGLE_CLIENT_ID": None}, {"AUTH_GOOGLE_CLIENT_SECRET": '""'},
+                                    {"AUTH_ADMIN_EMAIL": "''"}, {"DB_PASSWORD": ""}, {"AUTH_PUBLIC_URL": "# later"}])
+def test_the_deploy_script_refuses_a_missing_or_empty_sign_in_setting(tmp_path, change):
+    key = next(iter(change))
+    settings = {k: v for k, v in {**FILLED, **change}.items() if v is not None}
+    result = run_deploy(tmp_path, settings)
+    assert result.returncode == 2 and f"missing a value for: {key}" in result.stderr
+
+
+def test_with_every_sign_in_setting_the_deploy_script_moves_on_to_the_next_check(tmp_path):
+    result = run_deploy(tmp_path, FILLED)
+    assert result.returncode == 2 and "example DB_HOST" in result.stderr  # past the sign-in check
