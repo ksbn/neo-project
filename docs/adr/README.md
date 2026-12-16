@@ -19,3 +19,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0012](0012-secrets-in-secret-manager.md) | The deployment's secrets in Google Secret Manager | Accepted |
 | [0013](0013-oauth-for-the-mcp-endpoint.md) | OAuth for the MCP endpoint | Accepted |
 | [0014](0014-google-sign-in-with-an-allow-list.md) | Sign-in with Google for an allow-list of users | Accepted |
+| [0015](0015-a-watchlist-per-user.md) | A watchlist per user | Accepted |

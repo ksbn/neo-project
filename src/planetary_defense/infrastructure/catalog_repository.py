@@ -1,6 +1,10 @@
 """PostgreSQL adapters for the REST API: :class:`ObjectRepository` (catalog queries) and
 :class:`WatchlistRepository` (the watchlist, with idempotent writes).
 
+Each watchlist belongs to one user (ADR 0015): both take the ``owner``, a user ID, or None for the one unowned list
+of a deployment without sign-in. Queries compare with ``IS NOT DISTINCT FROM`` so that None matches only the
+unowned rows; the objects themselves are shared by everyone.
+
 Like ``repository.py``, every ``psycopg.Error`` is translated at this boundary: constraint
 violations become the domain errors the API maps to ``409`` / ``422``, anything else a
 :class:`domain.errors.StorageError`, so no driver exception reaches a client.
@@ -9,6 +13,7 @@ violations become the domain errors the API maps to ``409`` / ``422``, anything 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, LiteralString
 
@@ -43,7 +48,8 @@ _BASE: Final = """
            (SELECT MAX(x.severity) FROM anomaly_alerts x
             WHERE x.neo_reference_id = a.neo_reference_id AND x.close_approach_date = a.close_approach_date)
                AS alert_level,
-           EXISTS (SELECT 1 FROM watchlist w WHERE w.neo_reference_id = a.neo_reference_id) AS watched
+           EXISTS (SELECT 1 FROM watchlist w WHERE w.neo_reference_id = a.neo_reference_id
+                   AND w.user_id IS NOT DISTINCT FROM %(owner)s::uuid) AS watched
     FROM asteroids a
 """
 
@@ -76,48 +82,51 @@ def _object_row(r: Sequence[Any]) -> ObjectRow:
     )
 
 
-def _filters(query: ObjectQuery) -> tuple[sql.Composable, list[Any]]:
-    """The WHERE clause (fixed SQL fragments only) and its parameters."""
-    conditions: list[tuple[LiteralString, Any]] = []
+def _filters(query: ObjectQuery, owner: str | None) -> tuple[sql.Composable, dict[str, Any]]:
+    """The WHERE clause (fixed SQL fragments only) and its named parameters, with ``owner`` for the base query."""
+    conditions: list[tuple[LiteralString, str, Any]] = []
     if query.q:
-        conditions.append(("strpos(lower(name), lower(%s)) > 0", query.q))  # a substring: no LIKE wildcards
+        conditions.append(("strpos(lower(name), lower(%(q)s)) > 0", "q", query.q))  # a substring: no LIKE wildcards
     if query.hazardous is not None:
-        conditions.append(("is_potentially_hazardous = %s", query.hazardous))
+        conditions.append(("is_potentially_hazardous = %(hazardous)s", "hazardous", query.hazardous))
     if query.max_distance_ld is not None:
-        conditions.append(("miss_distance_km <= %s", query.max_distance_ld * LUNAR_DISTANCE_KM))
+        conditions.append(("miss_distance_km <= %(max_km)s", "max_km", query.max_distance_ld * LUNAR_DISTANCE_KM))
     if query.min_velocity_km_s is not None:
-        conditions.append(("relative_velocity_km_s >= %s", query.min_velocity_km_s))
+        conditions.append(("relative_velocity_km_s >= %(min_velocity)s", "min_velocity", query.min_velocity_km_s))
     if query.min_severity is not None:
-        conditions.append(("alert_level >= %s", int(query.min_severity)))
+        conditions.append(("alert_level >= %(min_severity)s", "min_severity", int(query.min_severity)))
     if query.watched is not None:
-        conditions.append(("watched = %s", query.watched))
+        conditions.append(("watched = %(watched)s", "watched", query.watched))
     if query.approach_from is not None:
-        conditions.append(("close_approach_date >= %s", query.approach_from))
+        conditions.append(("close_approach_date >= %(approach_from)s", "approach_from", query.approach_from))
     if query.approach_to is not None:
-        conditions.append(("close_approach_date <= %s", query.approach_to))
+        conditions.append(("close_approach_date <= %(approach_to)s", "approach_to", query.approach_to))
+    params: dict[str, Any] = {"owner": owner, **{name: value for _, name, value in conditions}}
     if not conditions:
-        return sql.SQL(""), []
-    where = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(sql.SQL(c) for c, _ in conditions)
-    return where, [v for _, v in conditions]
+        return sql.SQL(""), params
+    where = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(sql.SQL(c) for c, _, _ in conditions)
+    return where, params
 
 
 class ObjectRepository:
     """Catalog queries over ``asteroids`` and ``anomaly_alerts``. Satisfies :class:`application.ports.ObjectReader`."""
 
-    def __init__(self, conn: psycopg.Connection) -> None:
+    def __init__(self, conn: psycopg.Connection, *, owner: str | None = None) -> None:
         self._conn = conn
+        self._owner = owner
 
     def search(self, query: ObjectQuery) -> ObjectPage:
-        where, params = _filters(query)
+        where, params = _filters(query, self._owner)
         base = sql.SQL(_BASE)
         count = sql.SQL("SELECT COUNT(*) FROM ({base}) o{where}").format(base=base, where=where)
-        page = sql.SQL("SELECT * FROM ({base}) o{where} ORDER BY {order}, neo_reference_id LIMIT %s OFFSET %s").format(
-            base=base, where=where, order=sql.SQL(_ORDER[query.sort]))
+        page = sql.SQL("SELECT * FROM ({base}) o{where} ORDER BY {order}, neo_reference_id "
+                       "LIMIT %(limit)s OFFSET %(offset)s").format(base=base, where=where,
+                                                                  order=sql.SQL(_ORDER[query.sort]))
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 cur.execute(count, params)
                 total_row = cur.fetchone()
-                cur.execute(page, [*params, query.limit, query.offset])
+                cur.execute(page, {**params, "limit": query.limit, "offset": query.offset})
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             raise _storage_error("Searching objects", exc) from exc
@@ -125,10 +134,10 @@ class ObjectRepository:
 
     def find(self, neo_reference_id: str) -> tuple[ObjectRow, str | None] | None:
         """The object and its NASA JPL URL, or None when it is not stored."""
-        query = sql.SQL("SELECT * FROM ({base}) o WHERE neo_reference_id = %s").format(base=sql.SQL(_BASE))
+        query = sql.SQL("SELECT * FROM ({base}) o WHERE neo_reference_id = %(ref)s").format(base=sql.SQL(_BASE))
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute(query, (neo_reference_id,))
+                cur.execute(query, {"owner": self._owner, "ref": neo_reference_id})
                 row = cur.fetchone()
         except psycopg.Error as exc:
             raise _storage_error("Reading the object", exc) from exc
@@ -174,9 +183,9 @@ class ObjectRepository:
         """
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute(totals)
+                cur.execute(totals, {"owner": self._owner})
                 t = cur.fetchone()
-                cur.execute(closest)
+                cur.execute(closest, {"owner": self._owner})
                 c = cur.fetchone()
                 cur.execute("SELECT MAX(finished_at) FROM ingestion_runs WHERE status = 'success'")
                 sync = cur.fetchone()
@@ -210,8 +219,8 @@ ENTRY_COLUMNS: Final = ("w.id::text, w.neo_reference_id, a.name, w.priority, w.a
 
 _INSERT: Final = f"""
     WITH w AS (
-        INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld, note, tags)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO watchlist (neo_reference_id, priority, alert_threshold_ld, note, tags, user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING *
     )
     SELECT {ENTRY_COLUMNS} FROM w JOIN asteroids a USING (neo_reference_id)
@@ -225,6 +234,11 @@ _STORE_KEY: Final = """
     INSERT INTO idempotency_keys (scope, key, request_hash, status_code, response_body, expires_at)
     VALUES (%s, %s, %s, %s, %s, NOW() + %s)
 """
+
+
+def owned_claim(claim: IdempotencyClaim, owner: str | None) -> IdempotencyClaim:
+    """The claim with the owner in its scope: two users never share (or replay) each other's keys."""
+    return claim if owner is None else replace(claim, scope=f"{owner}:{claim.scope}")
 
 
 def stored_response(cur: psycopg.Cursor[Any], claim: IdempotencyClaim) -> tuple[int, dict[str, Any]] | None:
@@ -280,11 +294,14 @@ class WatchlistRepository:
     it with the same key simply runs it again.
     """
 
-    def __init__(self, conn: psycopg.Connection, *, ttl: timedelta = IDEMPOTENCY_TTL) -> None:
+    def __init__(self, conn: psycopg.Connection, *, owner: str | None = None,
+                 ttl: timedelta = IDEMPOTENCY_TTL) -> None:
         self._conn = conn
+        self._owner = owner
         self._ttl = ttl
 
     def add(self, request: WatchRequest, claim: IdempotencyClaim | None = None) -> WatchResult:
+        claim = owned_claim(claim, self._owner) if claim is not None else None
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
                 if claim is not None:
@@ -292,7 +309,7 @@ class WatchlistRepository:
                     if stored is not None:
                         return WatchResult(entry_from_json(stored[1]), replayed=True)
                 cur.execute(_INSERT, (request.neo_reference_id, request.priority.value, request.alert_threshold_ld,
-                                      request.note, list(request.tags)))
+                                      request.note, list(request.tags), self._owner))
                 row = cur.fetchone()
                 if row is None:  # pragma: no cover - the insert returns its row or raises
                     raise StorageError("The watchlist insert returned no row")
@@ -309,10 +326,10 @@ class WatchlistRepository:
 
     def watch_of(self, neo_reference_id: str) -> WatchlistEntry | None:
         query = f"SELECT {ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
-                "WHERE w.neo_reference_id = %s"
+                "WHERE w.neo_reference_id = %s AND w.user_id IS NOT DISTINCT FROM %s::uuid"
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute(query, (neo_reference_id,))
+                cur.execute(query, (neo_reference_id, self._owner))
                 row = cur.fetchone()
         except psycopg.Error as exc:
             raise _storage_error("Reading the watchlist", exc) from exc
@@ -320,12 +337,13 @@ class WatchlistRepository:
 
     def entries(self, limit: int, offset: int) -> WatchlistPage:
         query = f"SELECT {ENTRY_COLUMNS} FROM watchlist w JOIN asteroids a USING (neo_reference_id) " \
-                "ORDER BY w.created_at DESC, w.id LIMIT %s OFFSET %s"
+                "WHERE w.user_id IS NOT DISTINCT FROM %s::uuid ORDER BY w.created_at DESC, w.id LIMIT %s OFFSET %s"
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM watchlist")
+                cur.execute("SELECT COUNT(*) FROM watchlist WHERE user_id IS NOT DISTINCT FROM %s::uuid",
+                            (self._owner,))
                 total = cur.fetchone()
-                cur.execute(query, (limit, offset))
+                cur.execute(query, (self._owner, limit, offset))
                 rows = cur.fetchall()
         except psycopg.Error as exc:
             raise _storage_error("Listing the watchlist", exc) from exc

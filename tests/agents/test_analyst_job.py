@@ -31,10 +31,11 @@ ENABLED = Settings({"ANALYST_ENABLED": "true"})
 
 def factory(conn: psycopg.Connection):
     @contextmanager
-    def open_analyst(_settings: Settings, chat: ChatClient | None, missing: str) -> Iterator[WatchlistAnalyst]:
-        objects, orbits = ObjectRepository(conn), OrbitRepository(conn)
-        catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn))
-        yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn), default_rules(),
+    def open_analyst(_settings: Settings, chat: ChatClient | None, missing: str,
+                     owner: str | None = None) -> Iterator[WatchlistAnalyst]:
+        objects, orbits = ObjectRepository(conn, owner=owner), OrbitRepository(conn)
+        catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn, owner=owner))
+        yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn, owner=owner), default_rules(),
                                ProposalCriteria(), inspect=catalog.get_object, chat=chat, chat_missing_reason=missing)
 
     return open_analyst
@@ -51,7 +52,7 @@ def run(conn: psycopg.Connection, argv: list[str], chat: ChatClient | None = Non
         settings: Settings = ENABLED) -> tuple[int, list[job.Notice]]:
     shown: list[job.Notice] = []
     code = job.main(argv, settings=settings, make_chat=lambda _s: (chat, missing), open_analyst=factory(conn),
-                    notifier=shown.append, today=lambda: TODAY)
+                    owners=lambda _s: [None], notifier=shown.append, today=lambda: TODAY)
     return code, shown
 
 
@@ -119,7 +120,7 @@ def test_a_database_outage_is_exit_4_and_no_notification():
 
     shown: list[job.Notice] = []
     code = job.main([], settings=ENABLED, make_chat=lambda _s: (None, job.NO_PROVIDER), open_analyst=broken,
-                    notifier=shown.append)
+                    owners=lambda _s: [None], notifier=shown.append)
     assert (code, shown) == (job.ExitCode.DATABASE_ERROR, [])
 
 
@@ -184,7 +185,7 @@ def test_the_horizon_comes_from_the_flag_then_the_setting(env, argv, expected):
         yield Spy()
 
     job.main(argv, settings=Settings({"ANALYST_ENABLED": "true", **env}), make_chat=lambda _s: (None, "x"),
-             open_analyst=open_spy, notifier=lambda _n: None)
+             open_analyst=open_spy, owners=lambda _s: [None], notifier=lambda _n: None)
     assert seen["horizon_days"] == expected
 
 
@@ -207,3 +208,35 @@ def test_updates_read_as_changes_in_the_report_and_the_notification(conn, capsys
     assert code == job.ExitCode.OK
     assert "  ~ (2026 WN1): low -> critical (update): " in capsys.readouterr().out
     assert shown[0].message.startswith("(2026 WN1) (update: critical)")
+
+
+# --------------------------------------------------------------------------- one run per user (ADR 0015)
+
+
+def test_each_signed_in_active_user_gets_their_own_analysis(conn, capsys):
+    from planetary_defense.infrastructure.user_repository import UserRepository
+
+    seed(conn)
+    users = UserRepository(conn)
+    ada, bob = users.add("ada@example.org", "user"), users.add("bob@example.org", "user")
+    conn.execute("INSERT INTO watchlist (neo_reference_id, priority, user_id) VALUES (%s, 'high', %s)", (NEAR, ada.id))
+    code = job.main(["--rules-only", "--no-notify", "--print"], settings=ENABLED, open_analyst=factory(conn),
+                    owners=lambda _s: [ada.id, bob.id], today=lambda: TODAY)
+    assert code == job.ExitCode.OK
+    mine = dict(conn.execute("SELECT user_id::text, array_agg(neo_reference_id ORDER BY neo_reference_id) "
+                             "FROM watchlist_proposals WHERE kind = 'watch' GROUP BY user_id").fetchall())
+    assert NEAR not in mine[ada.id] and NEAR in mine[bob.id]  # Ada already watches it; Bob doesn't
+    out = capsys.readouterr().out
+    assert f"--- user {ada.id}" in out and f"--- user {bob.id}" in out
+
+
+def test_who_is_analysed():
+    from datetime import UTC, datetime
+
+    from planetary_defense.domain.users import User
+
+    def user(uid: str, *, active: bool = True, signed_up: bool = True) -> User:
+        return User(uid, f"{uid}@example.org", "user", active, datetime(2026, 12, 1, tzinfo=UTC), None, signed_up)
+
+    assert job.analysed_owners([]) == [None]  # no allow-list: the unowned list of local development
+    assert job.analysed_owners([user("a"), user("b", active=False), user("c", signed_up=False)]) == ["a"]

@@ -55,6 +55,18 @@ class UserRepository:
             raise _storage_error("Reading a user", exc) from exc
         return _user(row) if row else None
 
+    def first_admin(self) -> User | None:
+        """The ``AUTH_ADMIN_EMAIL`` user, once they have signed in (or been added); None otherwise."""
+        if self._admin_key is None:
+            return None
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(f"SELECT {_COLUMNS} FROM users WHERE email_key = %s", (self._admin_key,))
+                row = cur.fetchone()
+        except psycopg.Error as exc:
+            raise _storage_error("Reading a user", exc) from exc
+        return _user(row) if row else None
+
     def all(self) -> list[User]:
         try:
             with self._conn.cursor() as cur:

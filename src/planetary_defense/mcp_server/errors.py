@@ -30,6 +30,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 
 from planetary_defense.domain.errors import (
+    AccessRevoked,
     AlreadyWatched,
     IdempotencyKeyReused,
     InvalidTransition,
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 Code = Literal["INVALID_ARGUMENTS", "AMBIGUOUS_OBJECT", "UNKNOWN_TOOL", "NOT_FOUND", "UNKNOWN_OBJECT",
                "ALREADY_WATCHED", "INVALID_TRANSITION", "IDEMPOTENCY_KEY_REUSED", "LLM_UNAVAILABLE",
-               "STORAGE_UNAVAILABLE", "INTERNAL_ERROR"]
+               "ACCESS_REVOKED", "STORAGE_UNAVAILABLE", "INTERNAL_ERROR"]
 STORAGE_RETRY_AFTER_S: Final = 5  # as the REST API's Retry-After
 MAX_ECHO: Final = 40
 
@@ -111,6 +112,9 @@ def from_domain(exc: Exception) -> AgentError | None:
                                                            "(run_watchlist_analyst) or in the dashboard.")
         case InvalidTransition():
             return AgentError("INVALID_TRANSITION", str(exc), "Check its status with list_watchlist_proposals.")
+        case AccessRevoked():
+            return AgentError("ACCESS_REVOKED", str(exc), "Tell the user: they must be on ASTRAEA's list and active, "
+                                                          "then connect this agent again.")
         case IdempotencyKeyReused():
             return AgentError("IDEMPOTENCY_KEY_REUSED", str(exc))
         case LlmUnavailable():

@@ -305,7 +305,7 @@ class PendingBrief(View):
 
 
 class SituationReport(View):
-    """The state of the sky and of the operator's work, in one call."""
+    """The state of the sky and of the user's work, in one call."""
 
     today: date
     data: Freshness

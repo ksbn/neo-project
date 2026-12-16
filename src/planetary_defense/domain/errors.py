@@ -79,6 +79,10 @@ class IdempotencyKeyReused(NeoError):
     """An idempotency key was sent again with a different request body."""
 
 
+class AccessRevoked(NeoError):
+    """An agent acts for a user who was paused or removed, or who was never on the allow-list (ADR 0015)."""
+
+
 class UserExists(NeoError):
     """An account with this email is already on the allow-list."""
 

@@ -1,7 +1,7 @@
 """The Watchlist Analyst's investigation agent (ADR 0005).
 
 The rules hand over a shortlist. The code first gathers a compact **briefing**: for each candidate its
-size, hazard flags, orbit and MOID, recent passes, alerts and predicted passes, plus the operator's
+size, hazard flags, orbit and MOID, recent passes, alerts and predicted passes, plus the user's
 latest decisions. A chat model (any free provider behind :class:`ChatClient`) then decides, calling
 read-only tools when it wants more (``get_object``, ``upcoming_passes`` with a longer horizon), and ends
 with one ``decide`` call per batch: for each candidate ``propose`` (reason, evidence, suggested priority
@@ -54,9 +54,9 @@ SYSTEM_PROMPT: Final = """\
 You are the Watchlist Analyst of a planetary-defense control room. The deterministic rules shortlisted the \
 near-Earth objects in the briefing; for each the briefing gives its pass, size, hazard flags, orbit and MOID \
 (minimum orbit intersection distance), recent passes, alerts and predicted passes for the next 10 years, \
-plus the operator's latest approve/reject decisions.
+plus the user's latest approve/reject decisions.
 
-Decide every candidate: propose it (the operator then approves or rejects) or skip it. Use get_object or \
+Decide every candidate: propose it (the user then approves or rejects) or skip it. Use get_object or \
 upcoming_passes (up to 50 years) only if the briefing is not enough. Then call decide ONCE with one item \
 per candidate.
 
@@ -64,17 +64,17 @@ Candidates with "kind": "update" are already on the watchlist ("watchlist_entry"
 threshold, "rules_suggest" the rules' priority): propose raising the priority (never lowering it) and, if useful, \
 a new alert threshold, or skip it if the entry already fits. All others are "kind": "watch".
 
-Propose objects an operator should follow: very close passes, potentially hazardous objects with close \
+Propose objects a user should follow: very close passes, potentially hazardous objects with close \
 current or future passes, large objects, or a small MOID. Skip only with a concrete reason, for example: \
-the operator rejected similar proposals, or the pass is distant and no closer pass is predicted.
+the user rejected similar proposals, or the pass is distant and no closer pass is predicted.
 
 Priority: critical = a pass inside 1 LD, or a potentially hazardous object predicted inside 5 LD; high = \
 inside 5 LD, or potentially hazardous with a pass or MOID inside 10 LD; medium = other potentially hazardous \
-or large objects; low = notable but distant. Always suggest alert_threshold_ld for a proposal. The operator \
+or large objects; low = notable but distant. Always suggest alert_threshold_ld for a proposal. The user \
 is alerted when a pass comes closer than the threshold, so a HIGHER threshold alerts on more and earlier \
 passes, a lower one on fewer. Use a little above the closest distance that should alert (the closest predicted \
 pass, the MOID, or the candidate's own pass), at most 100 LD. For an update, never below its pass or its \
-current threshold: that would make its alerts rarer. The operator can change it.
+current threshold: that would make its alerts rarer. The user can change it.
 
 Reason: 1-2 plain sentences. Evidence: up to 5 short facts written for people, with units, e.g. \
 "MOID 9.9 LD" or "closest predicted pass 16.8 LD on 2034-10-31", never field names. Use only numbers \
@@ -156,7 +156,7 @@ TOOLS: Final = [
     _schema("upcoming_passes", "Predicted Earth passes of one shortlisted object within the next `years` (max 50).",
             UpcomingArgs),
     {"type": "function", "function": {"name": "decide", "description": (
-        "Propose or skip each shortlisted candidate. Proposing creates a pending proposal for the operator; "
+        "Propose or skip each shortlisted candidate. Proposing creates a pending proposal for the user; "
         "priority is required to propose."), "parameters": DECIDE_PARAMETERS}},
 ]
 

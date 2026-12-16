@@ -199,7 +199,7 @@ def build_tools(data: BriefingData) -> list[Any]:
 
     @beta_tool
     def list_watchlist() -> str:
-        """The objects the operator follows, newest first, with priority, alert threshold (LD) and notes."""
+        """The objects the user follows, newest first, with priority, alert threshold (LD) and notes."""
         with _translated_errors():
             page = data.catalog.list_watchlist(50, 0)
             body = WatchlistPageOut(items=[WatchlistEntryOut.of(e) for e in page.entries],

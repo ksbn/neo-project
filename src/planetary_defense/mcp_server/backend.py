@@ -1,5 +1,8 @@
 """What the MCP tools read and write (ADR 0010), opened per tool call, divided by need.
 
+Every tool call works on one user's watchlist and proposals (ADR 0015): ``owner()`` says whose, at the moment of the
+call (the user an agent was approved for; None without sign-in).
+
 Each entry point opens one database connection and builds only what its tools use, so a tool's reach is visible
 where it is called (``with backend.catalog() as catalog:``) and a search never constructs the Watchlist Analyst
 or its LLM wiring:
@@ -60,6 +63,7 @@ class Backend:
     thresholds: AlertThresholds | None = None
     llm: ChatClient | None = None
     llm_missing_reason: str = "no LLM provider is configured"
+    owner: Callable[[], str | None] = lambda: None  # raises AccessRevoked when the agent's user lost access
     _memo: dict[str, tuple[float, Any]] = field(default_factory=dict, compare=False, repr=False)
 
     @cached_property
@@ -86,8 +90,9 @@ class Backend:
 
     @contextmanager
     def catalog(self) -> Iterator[CatalogService]:
+        owner = self.owner()
         with self.open_connection() as conn:
-            yield _catalog(conn)
+            yield _catalog(conn, owner)
 
     @contextmanager
     def upcoming(self) -> Iterator[UpcomingReader]:
@@ -100,8 +105,9 @@ class Backend:
     def proposals(self) -> Iterator[ProposalStore]:
         from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 
+        owner = self.owner()
         with self.open_connection() as conn:
-            yield ProposalRepository(conn)
+            yield ProposalRepository(conn, owner=owner)
 
     @contextmanager
     def analyst(self) -> Iterator[WatchlistAnalyst]:
@@ -109,10 +115,12 @@ class Backend:
         from planetary_defense.infrastructure.proposal_repository import ProposalRepository
         from planetary_defense.infrastructure.repository import OrbitRepository
 
+        owner = self.owner()
         with self.open_connection() as conn:
-            catalog = _catalog(conn)
+            catalog = _catalog(conn, owner)
             criteria = ProposalCriteria.from_thresholds(self.thresholds or AlertThresholds())
-            yield WatchlistAnalyst(ObjectRepository(conn), OrbitRepository(conn), ProposalRepository(conn),
+            yield WatchlistAnalyst(ObjectRepository(conn, owner=owner), OrbitRepository(conn),
+                                   ProposalRepository(conn, owner=owner),
                                    self.rules, criteria, inspect=catalog.get_object, chat=self.llm,
                                    chat_missing_reason=self.llm_missing_reason)
 
@@ -121,14 +129,15 @@ class Backend:
         from planetary_defense.infrastructure.proposal_repository import ProposalRepository
         from planetary_defense.infrastructure.repository import IngestionRunRepository, OrbitRepository
 
+        owner = self.owner()
         with self.open_connection() as conn:
-            yield Overview(_catalog(conn), IngestionRunRepository(conn), OrbitRepository(conn),
-                           ProposalRepository(conn))
+            yield Overview(_catalog(conn, owner), IngestionRunRepository(conn), OrbitRepository(conn),
+                           ProposalRepository(conn, owner=owner))
 
 
-def _catalog(conn: psycopg.Connection) -> CatalogService:
+def _catalog(conn: psycopg.Connection, owner: str | None) -> CatalogService:
     from planetary_defense.infrastructure.catalog_repository import ObjectRepository, WatchlistRepository
     from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
 
-    return CatalogService(ObjectRepository(conn), AsteroidRepository(conn), OrbitRepository(conn),
-                          WatchlistRepository(conn))
+    return CatalogService(ObjectRepository(conn, owner=owner), AsteroidRepository(conn), OrbitRepository(conn),
+                          WatchlistRepository(conn, owner=owner))

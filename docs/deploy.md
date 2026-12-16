@@ -258,7 +258,8 @@ Gmail addresses match with or without dots (`a.b@gmail.com` is `ab@gmail.com`), 
 pause, demote or remove the first admin or themselves.
 
 Users who aren't admins can run the analyst `AUTH_ANALYSES_PER_HOUR` times an hour each (each run may use your
-Groq quota); admins aren't limited. For now everyone shares one watchlist.
+Groq quota); admins aren't limited. Each person has their own watchlist and proposals (ADR 0015); the scheduled
+analyst makes proposals for every active user who has signed in.
 
 ASTRAEA keeps per person only the email, Google's account ID, the role and the sign-in times. The log names
 people by ID (`User 1f0c… signed in (user)`), never by email.

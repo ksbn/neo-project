@@ -5,6 +5,9 @@ it never touches the watchlist. With a free LLM provider configured the investig
 (ADR 0005); without one, or when the provider fails, the rules decide and the notification says why.
 An invalid LLM setting is reported the same way instead of failing the job: the data is still analysed.
 
+Each user has their own watchlist and proposals (ADR 0015), so a run analyses once for every active user who has
+signed in; a database without users (local development without sign-in) is analysed once, for its unowned list.
+
 Exit codes: 0 done (whoever decided), 1 configuration, 4 the data could not be read.
 """
 
@@ -25,6 +28,7 @@ from planetary_defense.application.ports import ChatClient
 from planetary_defense.application.watchlist_analyst import AnalysisOutcome, WatchlistAnalyst
 from planetary_defense.config import Settings
 from planetary_defense.domain.errors import ConfigError, NeoError
+from planetary_defense.domain.users import User
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +124,8 @@ def notify(n: Notice, run: Callable[..., Any] = subprocess.run) -> None:
 # Wiring (the composition root for the job)
 # --------------------------------------------------------------------------- #
 
-AnalystFactory = Callable[[Settings, ChatClient | None, str], AbstractContextManager[WatchlistAnalyst]]
+AnalystFactory = Callable[[Settings, ChatClient | None, str, str | None], AbstractContextManager[WatchlistAnalyst]]
+OwnerLister = Callable[[Settings], list[str | None]]
 
 
 def build_chat(settings: Settings) -> tuple[ChatClient | None, str]:
@@ -136,8 +141,25 @@ def build_chat(settings: Settings) -> tuple[ChatClient | None, str]:
     return HttpLlmClient(config), NO_PROVIDER
 
 
+def postgres_owners(settings: Settings) -> list[str | None]:
+    """Whose watchlists to analyse: every active user who has signed in; [None] when there are no users at all."""
+    from planetary_defense.infrastructure.db import connect
+    from planetary_defense.infrastructure.user_repository import UserRepository
+
+    with connect(settings.db(), connect_timeout=5, application_name="neo-analyst") as conn:
+        return analysed_owners(UserRepository(conn).all())
+
+
+def analysed_owners(users: Sequence[User]) -> list[str | None]:
+    """Active users who have signed in; [None] (the unowned list) when the allow-list is empty."""
+    if not users:
+        return [None]
+    return [u.id for u in users if u.active and u.signed_up]
+
+
 @contextmanager
-def open_postgres_analyst(settings: Settings, chat: ChatClient | None, missing: str) -> Iterator[WatchlistAnalyst]:
+def open_postgres_analyst(settings: Settings, chat: ChatClient | None, missing: str,
+                          owner: str | None = None) -> Iterator[WatchlistAnalyst]:
     from planetary_defense.application.catalog_service import CatalogService
     from planetary_defense.domain.anomaly_rules import default_rules
     from planetary_defense.domain.proposals import ProposalCriteria
@@ -148,9 +170,9 @@ def open_postgres_analyst(settings: Settings, chat: ChatClient | None, missing: 
 
     thresholds = settings.alert_thresholds()
     with connect(settings.db(), connect_timeout=5, application_name="neo-analyst") as conn:
-        objects, orbits = ObjectRepository(conn), OrbitRepository(conn)
-        catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn))
-        yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn), default_rules(thresholds),
+        objects, orbits = ObjectRepository(conn, owner=owner), OrbitRepository(conn)
+        catalog = CatalogService(objects, AsteroidRepository(conn), orbits, WatchlistRepository(conn, owner=owner))
+        yield WatchlistAnalyst(objects, orbits, ProposalRepository(conn, owner=owner), default_rules(thresholds),
                                ProposalCriteria.from_thresholds(thresholds), inspect=catalog.get_object,
                                chat=chat, chat_missing_reason=missing)
 
@@ -175,6 +197,7 @@ def main(
     settings: Settings | None = None,
     make_chat: Callable[[Settings], tuple[ChatClient | None, str]] = build_chat,
     open_analyst: AnalystFactory = open_postgres_analyst,
+    owners: OwnerLister = postgres_owners,
     notifier: Callable[[Notice], None] = notify,
     today: Callable[[], date] = date.today,
 ) -> int:
@@ -192,11 +215,14 @@ def main(
             from planetary_defense.infrastructure import telemetry as otel
 
             providers = otel.setup(telemetry_config, "astraea-analyst")
+        outcomes: list[tuple[str | None, AnalysisOutcome]] = []
         try:
             chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
-            with open_analyst(settings, chat, missing) as analyst:
-                out = analyst.analyze(today(), max_proposals=args.max_proposals, use_llm=not args.rules_only,
-                                      horizon_days=horizon, now=datetime.now(UTC))
+            for owner in owners(settings):
+                with open_analyst(settings, chat, missing, owner) as analyst:
+                    outcomes.append((owner, analyst.analyze(today(), max_proposals=args.max_proposals,
+                                                            use_llm=not args.rules_only, horizon_days=horizon,
+                                                            now=datetime.now(UTC))))
         finally:
             if providers is not None:
                 from planetary_defense.infrastructure import telemetry as otel
@@ -209,13 +235,17 @@ def main(
         logger.error("Could not read the data: %s", exc)
         return ExitCode.DATABASE_ERROR
 
-    text = report(out)
-    logger.info("%s", text.splitlines()[0])
-    if args.print:
-        print(text)
-    n = notice(out)
-    if n is not None and not args.no_notify:
-        notifier(n)
+    if not outcomes:
+        logger.info("No active users have signed in yet: nothing to analyse.")
+    for owner, out in outcomes:
+        text = report(out)
+        whose = f"User {owner}: " if owner is not None else ""
+        logger.info("%s%s", whose, text.splitlines()[0])
+        if args.print:
+            print(f"--- user {owner}\n{text}" if owner is not None else text)
+        n = notice(out)
+        if n is not None and not args.no_notify:
+            notifier(n)
     return ExitCode.OK
 
 
