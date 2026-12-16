@@ -22,5 +22,10 @@ ffmpeg -i input.mov -an -vf "scale=1920:-2,fps=30" -c:v libvpx-vp9 -crf 36 -b:v 
 ffmpeg -i space.mp4 -frames:v 1 -q:v 3 space-poster.jpg
 ```
 
+**Here now:** `space.mp4` (30 s loop, 1280x720, H.264 at about 1.1 Mbit/s with fast start, 4 MB) and
+`space-poster.jpg` (its exact first frame, so the switch from the still to the video doesn't jump). No `space.webm`:
+Chrome, Firefox and Safari all play the MP4. They were re-encoded from the original 9 MB file with macOS's
+AVFoundation (the ffmpeg commands above give the same result).
+
 The server sends these files with `Cache-Control: public, max-age=86400`: after replacing one, browsers pick it
 up within a day (or at once after a hard reload).
