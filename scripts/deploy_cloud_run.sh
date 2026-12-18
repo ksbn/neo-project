@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build and deploy neo-api to Google Cloud Run from this checkout (docs/deploy.md).
 #
-#   scripts/deploy_cloud_run.sh                 # project from `gcloud config`, region europe-west3
-#   REGION=europe-west1 scripts/deploy_cloud_run.sh
+#   scripts/deploy_cloud_run.sh                 # project from `gcloud config`, region europe-west1
+#   REGION=europe-west3 scripts/deploy_cloud_run.sh   # another region
 #
 # Settings come from deploy/cloudrun.env.yaml (git-ignored; copy deploy/cloudrun.env.example.yaml). The secret
 # ones (passwords, keys, hashes) go to Google Secret Manager first (scripts/cloud_run_secrets.py), and Cloud Run
@@ -13,7 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SERVICE="${SERVICE:-astraea}"
-REGION="${REGION:-europe-west3}"   # Frankfurt, next to Neon's aws-eu-central-1
+# Belgium: near Neon (Frankfurt) and one of the regions where Cloud Run maps custom domains (docs/deploy.md 11).
+REGION="${REGION:-europe-west1}"
 ENV_FILE="${ENV_FILE:-deploy/cloudrun.env.yaml}"
 
 command -v gcloud >/dev/null || { echo "Install the Google Cloud CLI first: https://cloud.google.com/sdk/docs/install" >&2; exit 2; }

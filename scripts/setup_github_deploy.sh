@@ -10,7 +10,7 @@ set -euo pipefail
 
 PROJECT_ID="$(gcloud config get-value project 2>/dev/null)"
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')"
-REGION=europe-west3
+REGION="${REGION:-europe-west1}"  # where the image repository is (the app's region); run again after moving
 REPO=ksbn/neo-project
 DEPLOYER="github-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
 RUNTIME="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
