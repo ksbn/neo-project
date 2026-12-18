@@ -290,6 +290,55 @@ secret via `neo-api --new-session-secret`, which signs everyone out once), then 
 The old `astraea-auth-password-hash` and `astraea-auth-demo-password-hash` secrets are no longer used (ADR 0014).
 Once the Google sign-in works, delete them: `gcloud secrets delete astraea-auth-password-hash` (and the demo one).
 
+## 11. Your own domain, in Belgium, and a published Google sign-in
+
+Until now the app lives at `…run.app` in Frankfurt, and its Google sign-in is in **Testing**: everyone must also be
+a test user in Google's console, because Google won't publish an app on a `run.app` address. With a domain of your
+own, the app can be published and invitees only need to be on ASTRAEA's Users page. Cloud Run attaches custom
+domains only in some regions (in Europe: `europe-west1`, `europe-west4`, `europe-north1`), so the service moves to
+Belgium (`europe-west1`), a few milliseconds from Neon in Frankfurt. Secrets stay where they are.
+
+**1. Buy a numeric .xyz domain** (about $1 a year, renewals too): 6 to 9 digits, e.g. `2026417.xyz`, at a registrar
+that sells the ".xyz 1.111B class" at the registry price (Namecheap, Porkbun, gen.xyz...). The app will live at a
+subdomain, e.g. `astraea.2026417.xyz`. Check the renewal price before paying.
+
+**2. Prove it's yours to Google:** [Google Search Console](https://search.google.com/search-console) → Add property →
+**Domain** → `2026417.xyz` → add the TXT record it shows at your registrar's DNS → Verify. Use the same Google account
+as the Cloud project.
+
+**3. Deploy in Belgium.** In `deploy/cloudrun.env.yaml` set both addresses to the new one:
+```yaml
+AUTH_PUBLIC_URL: "https://astraea.2026417.xyz"
+MCP_PUBLIC_URL: "https://astraea.2026417.xyz"
+```
+then, from an up-to-date `main`, in the venv:
+```bash
+scripts/deploy_cloud_run.sh          # creates the service and its image repository in europe-west1
+scripts/setup_github_deploy.sh       # lets automatic deploys push images there
+```
+and set the GitHub variable **GCP_REGION** to `europe-west1` (Settings → Secrets and variables → Actions → Variables).
+The Frankfurt service keeps running meanwhile.
+
+**4. Attach the domain:**
+```bash
+gcloud beta run domain-mappings create --service astraea --domain astraea.2026417.xyz --region europe-west1
+```
+It prints a DNS record (a `CNAME` to `ghs.googlehosted.com`): add it at your registrar. Google then issues the
+certificate, usually within 15 to 60 minutes (`gcloud beta run domain-mappings describe --domain astraea.2026417.xyz
+--region europe-west1` says when it's ready).
+
+**5. Point Google sign-in at it:** Google Auth Platform → **Clients** → ASTRAEA → Authorised redirect URIs: add
+`https://astraea.2026417.xyz/api/v1/auth/google/callback`. **Branding**: app home page `https://astraea.2026417.xyz/login.html`,
+privacy policy `https://astraea.2026417.xyz/privacy.html`, authorised domain `2026417.xyz`. Sign in once at the new
+address to check.
+
+**6. Publish:** **Audience → Publish app**. With only the `openid` and `email` scopes Google checks the branding (a few
+days), with no security review. From then on anyone you add on the Users page can sign in; the test-user list is no
+longer needed. Agents connected at the old address must connect again at the new one.
+
+**7. Retire Frankfurt** once the new address works: `gcloud run services delete astraea --region europe-west3`, and the
+old run.app redirect URI in the Google client.
+
 ## Updating the deployment
 
 * **Code**: merge into `main`. CI checks it, then deploys it (section 8). Without section 8, run

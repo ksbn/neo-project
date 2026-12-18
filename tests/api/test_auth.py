@@ -265,7 +265,8 @@ def test_pages_redirect_to_the_login_and_keep_where_you_were(private):
 
 
 def test_the_login_page_and_what_it_loads_are_open(private):
-    for path in ("/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css", "/deep-space.svg"):
+    for path in ("/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css", "/deep-space.svg",
+                 "/privacy.html"):  # the privacy policy is public: Google links to it from its sign-in screen
         assert private.client.get(path).status_code == 200, path
     for path in ("/app.js", "/admin.js"):
         assert private.client.get(path).status_code == 303, path  # the dashboard itself is not

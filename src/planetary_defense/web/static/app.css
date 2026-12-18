@@ -593,6 +593,12 @@ html.with-backdrop:not(.no-backdrop) .horizon { display: none; }
 .login-card .btn.primary { justify-self: stretch; padding: 10px 16px; }
 .login-card a.btn { text-align: center; text-decoration: none; }
 .muted.small { font-size: 0.78rem; }
+.muted.small a, .prose a { color: var(--accent); }
+/* the privacy page: readable text on the glass */
+.prose { display: grid; gap: 10px; line-height: 1.6; }
+.prose h2 { font-size: 1rem; margin-top: 10px; }
+.prose ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.prose p { margin: 0; }
 /* ---------------------------------------------------------------- the sign-in page's sky
    deep-space.svg is drawn by scripts/make_deep_space.py (no photo: nothing to license). It drifts very slowly;
    a soft shade behind the card keeps the text readable over the bright core. */

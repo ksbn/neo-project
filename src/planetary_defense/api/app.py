@@ -92,7 +92,7 @@ ConnectionFactory = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 #: Reachable without a session when sign-in is on: the login page, what it loads, and signing in or out.
 OPEN_PATHS: Final = frozenset({"/login.html", "/login.js", "/nav.js", "/api.js", "/dom.js", "/app.css",
-                               "/deep-space.svg", sessions.SIGNIN_PATH, sessions.CALLBACK_PATH,
+                               "/deep-space.svg", "/privacy.html", sessions.SIGNIN_PATH, sessions.CALLBACK_PATH,
                                f"{PREFIX}/auth/logout", "/livez", "/readyz"})
 
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);

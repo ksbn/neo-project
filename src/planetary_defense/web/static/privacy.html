@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASTRAEA · Privacy</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='6' fill='%238ec5ff'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='6' fill='none' stroke='%238ec5ff' stroke-width='2' transform='rotate(-25 16 16)'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="login-page signin">
+  <div class="deep-space" aria-hidden="true"></div>
+  <main class="admin-wrap">
+    <header>
+      <div class="brand"><span class="logo" aria-hidden="true"></span><b>ASTRAEA</b></div>
+      <a class="btn small ghost" href="/login.html">Sign in</a>
+    </header>
+    <article class="panel prose">
+      <h1>Privacy</h1>
+      <p class="muted">Last updated: 18/12/2026</p>
+
+      <h2>What ASTRAEA is</h2>
+      <p>ASTRAEA is a private dashboard for following near-Earth asteroids from NASA's public data: their close
+        approaches, alerts and a personal watchlist. Only people an admin has invited can sign in.</p>
+
+      <h2>What we keep about you</h2>
+      <ul>
+        <li><b>Your account:</b> the email address you were invited with, your Google account ID (so later sign-ins
+          match you), your role (admin or user), whether your access is active, and when you were added and last
+          signed in. No name, photo or password.</li>
+        <li><b>What you do in ASTRAEA:</b> your watchlist, the proposals made for you and your decisions on them.</li>
+        <li><b>Agents you connect</b> (for example ChatGPT or claude.ai): which agent, and when you connected it.</li>
+        <li><b>Request logs:</b> the time, the page or API address, and your IP address, to keep the service running
+          and secure. Logs name users by ID, not by email.</li>
+      </ul>
+
+      <h2>What Google tells us</h2>
+      <p>Signing in with Google gives ASTRAEA only your Google account ID and your email address, and whether Google
+        has verified it. ASTRAEA asks for nothing else from your Google account.</p>
+
+      <h2>Cookies</h2>
+      <p>Two cookies, both needed for signing in: one remembers a sign-in in progress for 10 minutes, the other keeps
+        you signed in for up to 12 hours. No tracking or advertising cookies.</p>
+
+      <h2>Who processes the data</h2>
+      <ul>
+        <li><b>Google Cloud</b> runs the app and keeps request logs for 30 days.</li>
+        <li><b>Neon</b> hosts the database, in Frankfurt (Germany).</li>
+        <li><b>Grafana Cloud</b> receives the app's technical logs and metrics (with user IDs, not emails), kept for
+          14 days.</li>
+        <li><b>Groq</b> writes the analyst's explanations from asteroid data. It receives no personal data.</li>
+      </ul>
+      <p>Nothing is sold or shared for advertising.</p>
+
+      <h2>Your choices</h2>
+      <p>Ask the admin who invited you to see, correct or delete your data. When an admin removes you, your account,
+        watchlist, proposals and agent connections are deleted at once; request logs expire as described above.
+        You can disconnect your agents yourself on the Agents page.</p>
+    </article>
+  </main>
+</body>
+</html>
