@@ -1,28 +1,90 @@
-# NASA NeoWs Data Pipeline
+# ASTRAEA
 
-A robust, containerized, and idempotent data pipeline that fetches Near Earth Object (NeoWs) data from NASA's public API, validates it via Pydantic models, and safely ingests/upserts records into a PostgreSQL database.
+**A planetary-defence control room for near-Earth asteroids.** ASTRAEA collects NASA's open asteroid data
+several times a day, flags the close and dangerous passes, shows them in a dashboard with a 3D view, and lets an
+AI analyst suggest which objects to watch. The analyst only proposes: a person approves every change.
+AI agents such as Claude, ChatGPT and Cursor can use all of it through an MCP server.
 
-## Why NASA NeoWs?
+![The ASTRAEA dashboard: alert levels, recent close approaches, data freshness, the watchlist and the 3D viewport](docs/media/dashboard.png)
 
-NASA’s Near Earth Object (NeoWs) API is an absolute goldmine for building unique, visually stunning, and technically challenging engineering projects. Unlike standard financial or weather datasets, space data brings real-world stakes, massive physical scales, and rich multi-dimensional metrics straight to my software.
+<!-- Demo video: add the link here once the 2-minute walkthrough is exported. -->
 
-By combining this API with a robust data pipeline and automated storage layer, I can unlock endless possibilities:
-- **Rich Cosmic Attributes:** Every record includes real-world telemetry—such as relative velocity, precise physical dimensions, miss distances measured in Lunar Distances (LD), and critical hazard classification flags.
-- **Full-Stack Extensibility:** Move effortlessly from backend data engineering (idempotent PostgreSQL upserts, rate-limit resilience, semantic exit codes) to frontend visualization (sci-fi planetary defense control rooms, risk-matrix analytics, and 3D orbital flight paths).
-- **High-Impact Portfolio Piece:** It bridges the gap between raw data ingestion and compelling consumer or B2B applications, demonstrating end-to-end system design capability.
+## What it does
+
+| | |
+|---|---|
+| **Collects** | Pulls close approaches from NASA's NeoWs API three times a day, validates every record and keeps the history of each pass |
+| **Scores** | Rules mark each pass as info, watch, warning or critical (distance, hazard flag, speed, size) |
+| **Shows** | A dashboard with live filters, an approach map, and a three.js viewport that draws each pass Earth-centred or Sun-centred |
+| **Investigates** | The Watchlist Analyst, an LLM agent with read-only tools, studies each candidate and proposes it, with its reasons and evidence, or skips it |
+| **Asks you** | Nothing reaches your watchlist until you approve it. If the model fails, the rules take over, and the answer says so |
+| **Talks to agents** | An MCP server with 10 tools, so you can ask your own AI assistant "what's close this month?" or "go through the proposals with me" |
+
+![The 3D viewport: asteroid (2019 XF2) passing Earth at 3.09 lunar distances, with its orbital telemetry](docs/media/viewport.png)
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    NASA[("NASA NeoWs API")] -->|"close approaches, orbits"| P["Pipeline<br/>GitHub Actions, 3 times a day"]
+    P --> DB[("PostgreSQL<br/>Neon")]
+    P --> AN["Watchlist Analyst<br/>LLM agent, rules as fallback"]
+    AN -->|"proposals"| DB
+    DB --> API["FastAPI on Cloud Run<br/>dashboard · REST API · MCP"]
+    API --> You(["You<br/>Google sign-in"])
+    API --> Agents(["AI agents<br/>Claude, ChatGPT, Cursor"])
+    API -.->|"traces, metrics, logs"| OT["OpenTelemetry → Grafana"]
+```
+
+More diagrams in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Design decisions worth a look
+
+* **Human in the loop.** The agent can read and propose but has no tool that changes the watchlist
+  ([ADR 0004](docs/adr/0004-watchlist-analyst-proposals.md), [ADR 0005](docs/adr/0005-watchlist-analyst-investigation-agent.md)).
+* **Fails safe.** Any model failure (rate limit, timeout, bad answer) falls back to the rules, and the result
+  records who decided and why. The daily job never fails because of the AI.
+* **Contract first.** [`openapi.yaml`](openapi.yaml) was written before the code, and every API test checks its
+  responses against it.
+* **An MCP server built for agents.** Names instead of bare IDs, short answers by default, errors that say how to
+  fix them, and honest read-only hints so clients ask before changing anything
+  ([ADR 0010](docs/adr/0010-mcp-server-for-llm-agents.md)). Remote clients connect with OAuth
+  ([ADR 0013](docs/adr/0013-oauth-for-the-mcp-endpoint.md)).
+* **Safe to retry.** Re-running any date range changes nothing that hasn't changed, and writes accept an
+  `Idempotency-Key`.
+* **Observable.** Traces, metrics and logs over OpenTelemetry, with a ready-made Grafana dashboard
+  ([ADR 0009](docs/adr/0009-observability-with-opentelemetry.md)).
+* **Locked down.** Every dependency hash-checked, actions pinned by commit, images scanned with Trivy, secrets in
+  Secret Manager ([ADR 0012](docs/adr/0012-secrets-in-secret-manager.md)).
+
+## How it was built
+
+I built ASTRAEA during an intensive Claude Code course, working with Claude Code as a pair programmer. Every
+significant choice is written up as an Architecture Decision Record in [docs/adr/](docs/adr/), so you can follow
+how the design grew, from a simple pipeline to a deployed, multi-user app with an AI agent and an MCP server.
+
+## Limits
+
+* **Not an official warning system.** The authoritative sources are NASA JPL's
+  [CNEOS](https://cneos.jpl.nasa.gov/) and ESA's [NEOCC](https://neo.ssa.esa.int/). ASTRAEA builds on NeoWs, which
+  is derived from their work.
+* **Pass dates are days only.** NeoWs gives the day of closest approach, so times are accurate to about 12 hours.
+* **The hosted version is private.** It runs behind Google sign-in with an allow-list. To try it, run it
+  yourself with the steps below.
+
+## Tech stack
+
+* **Backend:** Python 3.14, FastAPI, Pydantic, psycopg
+* **Data:** PostgreSQL (Docker locally, Neon in production), [dbmate](https://github.com/amacneil/dbmate) migrations
+* **Frontend:** plain ES modules with no build step, three.js for the 3D viewport
+* **AI:** an LLM agent on a free provider (Groq, OpenRouter, Gemini or Ollama), optional Claude for the daily
+  briefing, and an MCP server
+* **Ops:** Docker, Google Cloud Run, GitHub Actions (CI, deploys, the schedule), OpenTelemetry and Grafana
+* **Quality:** pytest with contract tests, ruff, pyright, pip-audit, Trivy
 
 ---
 
-## Tech Stack
-* **Language:** Python 3.14 (`requests`, `pydantic`, `psycopg`, `python-dotenv`)
-* **Database:** PostgreSQL 15 (Dockerized), schema managed with [dbmate](https://github.com/amacneil/dbmate) migrations
-* **Testing:** `pytest`, `responses`
-* **API and dashboard:** FastAPI (`neo-api`), contract-first with [`openapi.yaml`](openapi.yaml); a dependency-free
-  dashboard in `src/planetary_defense/web/static/` with a three.js 3D viewport
-* **Packaging & tooling:** `pyproject.toml` (setuptools), `ruff`, `pyright`
-* **Infrastructure:** Docker Compose
-
----
+# Run it yourself
 
 ## Quick Start Guide
 
