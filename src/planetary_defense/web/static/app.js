@@ -333,7 +333,7 @@ function renderTable() {
   clear($("#pager"),
     el("button", { class: ["btn", "small"], type: "button", disabled: pagination.prev_offset === null, onclick: () => goPage(-1) }, "← Prev", el("kbd", { class: "key-hint" }, "[")),
     el("span", { class: "muted" }, `Page ${page} of ${pages}`, el("span", { class: "pager-range" }, ` · ${pagination.offset + 1}–${pagination.offset + items.length} of ${total}`)),
-    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, el("kbd", { class: "key-hint" }, "]"), "Next →"));
+    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, "Next →", el("kbd", { class: "key-hint" }, "]")));
 }
 
 function goPage(dir) {

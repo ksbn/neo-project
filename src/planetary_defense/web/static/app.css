@@ -153,6 +153,7 @@ main > * { min-width: 0; }
 .btn:disabled { opacity: 0.45; cursor: progress; }
 a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--text); }
 .btn kbd { margin-left: 6px; }
+.btn.primary kbd { color: #061022; background: rgba(255, 255, 255, 0.35); border-color: rgba(6, 16, 34, 0.35); }
 .linkish { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
 .linkish:hover { text-decoration: underline; }
 
@@ -435,7 +436,7 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .alerts-list li { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; font-size: 0.84rem; }
 .history { width: 100%; font-size: 0.8rem; border-collapse: collapse; }
 .history td { padding: 5px 4px; border-bottom: 1px solid var(--line-soft); font-variant-numeric: tabular-nums; }
-.drawer .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.drawer .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: flex-start; }
 
 /* ---------------------------------------------------------------- dialogs and the form */
 .dialog { color: var(--text); border-radius: 28px; width: min(540px, 94vw); padding: 24px;
@@ -466,7 +467,7 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .banner.ok { background: rgba(94, 230, 181, 0.10); border: 1px solid rgba(94, 230, 181, 0.45); }
 .banner.info { background: rgba(142, 197, 255, 0.10); border: 1px solid rgba(142, 197, 255, 0.4); }
 .actions { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
-.form .actions > div:last-child { margin-left: auto; }  /* Cancel and submit stay right when the test link is hidden */
+.form .actions > div:last-child { margin-left: auto; }  /* Cancel and submit sit on the right */
 .idem-log { font-family: var(--mono); font-size: 0.72rem; color: var(--faint); margin: 0; white-space: pre-wrap; }
 .help td { padding: 5px 8px; }
 
@@ -637,7 +638,7 @@ table.users td.actions { display: flex; gap: 6px; flex-wrap: wrap; justify-conte
    detail sheet, lighter blur. Checked at 390 and 320 px wide. */
 
 @media (hover: none), (pointer: coarse) {
-  .key-hint, .preset kbd, .tips, #help-btn, .vp-hint.on-mouse, .dev-only { display: none; }
+  .key-hint, .preset kbd, .tips, #help-btn, .vp-hint.on-mouse { display: none; }
   .vp-hint.on-touch { display: block; }
   button.tile:hover, .prop-card:not(.skeleton):hover, .wl-item:hover, .orb:hover { transform: none; }
   .btn:not(.primary):not(.danger):hover { background: rgba(255, 255, 255, 0.07); border-color: var(--line); }

@@ -136,7 +136,7 @@ the API, which a test enforces. It has KPI cards from `/summary` (click a severi
 a **3D Space Viewport** (the Control Room's three.js scene, fed by `/trajectory`) with an Orbital Telemetry card that follows the selected row, dot or watchlist entry (`v`), and a Latest / Next predicted pass toggle; live debounced search; presets and sliders, all kept in the URL; an approach map synchronised with the table
 (hover highlights both, drag across dates to filter); a detail drawer that shows unknown values as
 "N/A (untracked)"; a watchlist form that shows the API's field errors and retries with the same idempotency
-key ("Test: send twice" demonstrates the replay); a compare tray; empty and error states with Retry; and
+key; a compare tray; empty and error states with Retry; and
 keyboard shortcuts (`/` `j` `k` `Enter` `w` `x` `[` `]` `1`–`6` `0` `Esc` `?`).
 
 #### The 3D Space Viewport

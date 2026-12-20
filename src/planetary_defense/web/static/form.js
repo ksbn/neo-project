@@ -73,8 +73,6 @@ export class WatchForm {
       field("tags", "Tags (lower-case, up to 5)", this.tagBox),
       this.banner,
       el("div", { class: "actions" },
-        el("button", { class: ["linkish", "dev-only"], type: "button", title: "Sends the same request twice at once with one Idempotency-Key",
-          onclick: () => this.doubleSubmit() }, "Test: send twice"),
         el("div", {}, el("button", { class: ["btn", "ghost"], type: "button", onclick: () => this.dialog.close() }, "Cancel"),
           " ", this.submitBtn)),
       this.log,
@@ -149,28 +147,13 @@ export class WatchForm {
     }
   }
 
-  async doubleSubmit() {
-    this.showErrors(null);
-    this.setBanner("info", "Sending the same request twice, at the same time, with one Idempotency-Key…");
-    const body = this.body();
-    const results = await Promise.allSettled([this.send(body), this.send(body)]);
-    const ok = results.filter((r) => r.status === "fulfilled");
-    if (ok.length === 2) {
-      const replayed = ok.filter((r) => r.value.headers.get("Idempotent-Replayed") === "true").length;
-      const same = ok[0].value.data.id === ok[1].value.data.id;
-      this.created(ok[0].value, `Both answered 201; ${replayed} was a replay; ${same ? "same entry id: one entry created" : "different ids!"}.`);
-    } else {
-      this.failed(results.find((r) => r.status === "rejected").reason);
-    }
-  }
-
-  created(res, extra) {
+  created(res) {
     const entry = res.data;
-    this.setBanner("ok", `★ Now watching ${entry.name}.`, extra ? el("div", {}, extra) : null);
+    this.setBanner("ok", `★ Now watching ${entry.name}.`);
     this.toast(`★ Watching ${entry.name}${res.headers.get("Idempotent-Replayed") === "true" ? " (replayed, no duplicate)" : ""}`);
     this.key = newKey();  // the next submission is a new request
     this.onCreated(entry);
-    setTimeout(() => this.dialog.open && this.dialog.close(), extra ? 2600 : 900);
+    setTimeout(() => this.dialog.open && this.dialog.close(), 900);
   }
 
   failed(err) {
