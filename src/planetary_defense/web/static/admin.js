@@ -62,14 +62,21 @@ function row(user, me) {
 
 let me = null;
 
+/** Not an admin: no form, no empty table, only what this page is and the way back. */
+function denied() {
+  $("#add-user").hidden = true;
+  $("#users-panel").hidden = true;
+  say("Only an admin can manage who has access. Ask an admin if you need someone added.", "info");
+}
+
 async function load() {
   try {
     const { data } = await api.users();
     clear(body, data.items.map((u) => row(u, me)));
   } catch (err) {
     clear(body);
-    say(err.code === "FORBIDDEN" ? "Only an admin can see this page." : err.message, "error");
-    $("#add-user").hidden = err.code === "FORBIDDEN";
+    if (err.code === "FORBIDDEN") denied();
+    else say(err.message, "error");
   }
 }
 
@@ -83,4 +90,9 @@ $("#add-user").addEventListener("submit", async (e) => {
   button.disabled = false;
 });
 
-api.session().then(({ data }) => { me = data.email; }).catch(() => {}).finally(load);
+// The server already sends non-admins to the dashboard (ADMIN_PAGES); this covers a role changed mid-visit.
+api.session().then(({ data }) => {
+  me = data.email;
+  if (data.auth_enabled && data.role !== "admin") denied();
+  else load();
+}).catch(load);

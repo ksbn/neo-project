@@ -434,6 +434,12 @@ def test_only_admins_manage_users(user):
     assert user.get("/objects").status_code == 200  # the rest of the app works
 
 
+def test_only_admins_open_the_users_page(admin, user):
+    r = user.client.get("/admin.html")
+    assert r.status_code == 303 and r.headers["location"] == "/"  # a user lands on the dashboard, not on the form
+    assert admin.client.get("/admin.html").status_code == 200
+
+
 def test_pausing_or_removing_someone_signs_them_out_at_once(admin, user):
     ada = user_id(admin, "ada@example.org")
     paused = admin.patch("/users/{user_id}", path_params={"user_id": ada}, json={"active": False})
