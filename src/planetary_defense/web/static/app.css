@@ -40,6 +40,9 @@
 }
 
 * { box-sizing: border-box; }
+/* "hidden" always wins: a class that sets display (a.btn, .admin-wrap form) must never show what the page hid,
+   such as the Users link for someone who isn't an admin. */
+[hidden] { display: none !important; }
 /* The sky lives on the root element, so the horizon (z-index -1) is drawn between the sky and the page. */
 html {
   background:

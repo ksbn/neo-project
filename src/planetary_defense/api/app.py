@@ -95,6 +95,10 @@ OPEN_PATHS: Final = frozenset({"/login.html", "/login.js", "/nav.js", "/api.js",
                                "/deep-space.svg", "/privacy.html", sessions.SIGNIN_PATH, sessions.CALLBACK_PATH,
                                f"{PREFIX}/auth/logout", "/livez", "/readyz"})
 
+#: Pages only an admin may open: anyone else signed in is sent to the dashboard (the API behind them answers
+#: 403 anyway; this keeps a non-admin from landing on a form they can't use).
+ADMIN_PAGES: Final = frozenset({"/admin.html"})
+
 #: Browsers must re-check the dashboard's files on every load (cheap: an unchanged file is a 304 via its ETag);
 #: without it they guess a freshness lifetime and keep serving a stale app.css after an update.
 REVALIDATE: Final = {"Cache-Control": "no-cache"}
@@ -231,6 +235,8 @@ def create_app(
             logger.warning("Session check failed [%s]: %s", request.state.request_id, exc)
             return error_response(request, from_domain(exc))
         if session is not None:
+            if request.url.path in ADMIN_PAGES and session.role != "admin":
+                return RedirectResponse("/", status_code=303)
             request.state.session = session
             return await call_next(request)
         if request.url.path.startswith(f"{PREFIX}/"):  # the API answers in JSON; pages redirect to the login
