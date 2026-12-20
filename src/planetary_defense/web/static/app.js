@@ -30,7 +30,7 @@ const COLUMNS = [
   { label: "Diameter", sort: ["-diameter"], num: true }, { label: "Alert", sort: null },
 ];
 
-const state = { filters: { ...DEFAULT_FILTERS }, offset: 0, items: [], total: 0, cursor: -1, hot: null,
+const state = { filters: { ...DEFAULT_FILTERS }, offset: 0, items: [], total: 0, cursor: -1, hot: null, watchPeek: [], summary: null,
                 compare: new Map(), listCtl: null, chartCtl: null, track: null };
 
 // A mouse or trackpad (not a touch screen): only then are the keyboard hints worth showing.
@@ -225,11 +225,14 @@ function watchedTile(s) {
   return el("button", { type: "button", class: ["tile", "t-watched"], title: "Show the watched objects",
     onclick: () => setFilters({ watched: true }) },
     tileHead("Watchlist", "star"),
+    el("ul", { class: "wl-peek", "aria-hidden": "true" }, state.watchPeek.map((w) =>
+      el("li", {}, el("span", { class: "wl-peek-name" }, w.name), el("span", { class: `prio prio-${w.priority}` }, w.priority)))),
     el("div", { class: "tile-foot" }, figure(s.watched_objects.toLocaleString(LOCALE), "objects"),
       el("div", { class: "sub" }, s.watched_objects ? "Show them in the table" : "Nothing watched yet")));
 }
 
 function renderSummary(s) {
+  state.summary = s;
   if (!viewport.id) viewport.track(state.track ?? s.closest_approach?.neo_reference_id);
   const counts = s.alert_counts;
   const worst = [...SEVERITIES].reverse().find((k) => counts[k] > 0) ?? null;
@@ -302,10 +305,11 @@ function renderTable() {
     if (!c.sort) return el("th", { scope: "col" }, c.label);
     const active = c.sort.includes(state.filters.sort);
     const next = active ? c.sort[(c.sort.indexOf(state.filters.sort) + 1) % c.sort.length] : c.sort[0];
-    const arrow = active ? (state.filters.sort.startsWith("-") ? " ↓" : " ↑") : "";
+    const arrow = active ? (state.filters.sort.startsWith("-") ? " ↓" : " ↑") : " ↕";
     return el("th", { scope: "col", "aria-sort": active ? (state.filters.sort.startsWith("-") ? "descending" : "ascending") : null,
       style: c.num ? { textAlign: "right" } : null },
-      el("button", { type: "button", onclick: () => setFilters({ sort: next }) }, c.label + arrow));
+      el("button", { type: "button", title: `Sort by ${c.label}`, onclick: () => setFilters({ sort: next }) },
+        c.label, el("span", { class: ["sort-arrow", !active && "idle"], "aria-hidden": "true" }, arrow)));
   }));
   const body = items.map((o, i) => {
     const a = o.latest_approach;
@@ -333,7 +337,7 @@ function renderTable() {
   clear($("#pager"),
     el("button", { class: ["btn", "small"], type: "button", disabled: pagination.prev_offset === null, onclick: () => goPage(-1) }, "← Prev", el("kbd", { class: "key-hint" }, "[")),
     el("span", { class: "muted" }, `Page ${page} of ${pages}`, el("span", { class: "pager-range" }, ` · ${pagination.offset + 1}–${pagination.offset + items.length} of ${total}`)),
-    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, el("kbd", { class: "key-hint" }, "]"), "Next →"));
+    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, "Next →", el("kbd", { class: "key-hint" }, "]")));
 }
 
 function goPage(dir) {
@@ -421,6 +425,8 @@ async function loadWatchlist() {
   const box = $("#watchlist");
   try {
     const { data } = await api.watchlist({ limit: 50 });
+    state.watchPeek = data.items.slice(0, 3);  // the summary's Watchlist tile shows these
+    if (state.summary) renderSummary(state.summary);
     if (!data.items.length) {
       clear(box, el("div", { class: "state" }, el("div", { class: "icon" }, "☆"), "Nothing watched yet.",
         el("div", { class: "muted" }, "Select a row and press ", el("kbd", {}, "w"), ", or use + Add.")));
@@ -432,7 +438,9 @@ async function loadWatchlist() {
       el("span", {}, w.name), el("span", { class: `prio prio-${w.priority}` }, w.priority),
       el("div", { class: "meta" }, w.alert_threshold_ld !== null ? `flag ≤ ${w.alert_threshold_ld} LD · ` : "",
         `added ${timeAgo(w.created_at)} `, w.tags.map((t) => el("span", { class: "tag" }, t))))),
-      data.pagination.total > data.items.length ? el("div", { class: "muted" }, `+ ${data.pagination.total - data.items.length} more`) : null);
+      data.pagination.total > data.items.length ? el("button", { class: ["btn", "small", "wl-all"], type: "button",
+        onclick: () => { setFilters({ watched: true }, { replace: true }); $("#table").scrollIntoView({ behavior: "smooth", block: "start" }); } },
+        `Show all ${data.pagination.total} in the table`) : null);
   } catch (err) {
     clear(box, errorState(err, loadWatchlist));
   }
@@ -545,6 +553,7 @@ function tick() { $("#clock").textContent = `${new Date().toISOString().slice(0,
 window.addEventListener("popstate", () => { readUrl(); syncControls(); loadObjects(); if (state.track) viewport.track(state.track); });
 document.addEventListener("keydown", onKey);
 $("#help-btn").addEventListener("click", () => $("#help-dialog").showModal());
+$("#tips-help").addEventListener("click", () => $("#help-dialog").showModal());
 $("#watch-new").addEventListener("click", () => form.open());
 // The dock: round glass buttons for the main actions (each also has a key).
 $("#dock-home").addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));

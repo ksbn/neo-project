@@ -1,7 +1,7 @@
 // Detail drawer: every attribute of GET /objects/{id}. Nulls are shown as unknown, never as 0.
 
 import { api } from "./api.js";
-import { LOCALE, badge, clear, el, ld, metres, na, num, relativeDays, svg, timeAgo } from "./dom.js";
+import { LOCALE, alertBadge, badge, clear, el, ld, metres, na, num, relativeDays, svg, timeAgo } from "./dom.js";
 
 const UNTRACKED = () => na("N/A (untracked)");
 
@@ -121,7 +121,7 @@ export class DetailDrawer {
       this.closeButton(),
       el("div", { class: "muted mono" }, `#${d.neo_reference_id}`),
       el("h2", { class: "name" }, d.name),
-      el("div", {}, badge(d.alert_level), d.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "POTENTIALLY HAZARDOUS") : null,
+      el("div", {}, alertBadge(d.alert_level), d.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "POTENTIALLY HAZARDOUS") : null,
         d.is_sentry_object ? el("span", { class: "pha-tag" }, "SENTRY") : null),
       el("section", { class: "actions" }, watch,
         el("button", { class: ["btn"], type: "button", onclick: () => this.onView(d.neo_reference_id) }, "◎ View in 3D", el("kbd", { class: "key-hint" }, "v")),
