@@ -52,7 +52,7 @@ html {
 }
 body {
   margin: 0; color: var(--text); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased;
-  min-height: 100vh;
+  min-height: 100vh; min-height: 100dvh;  /* dvh: a phone's address bar showing or hiding doesn't jump the page */
 }
 h1, h2, h3 { margin: 0; font-weight: 600; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -68,7 +68,7 @@ kbd { font-family: var(--mono); font-size: 0.7rem; padding: 1px 6px; border-radi
 
 /* Earth's limb along the bottom of the sky (NASA Visualization Explorer). */
 .horizon {
-  position: fixed; z-index: -1; pointer-events: none; left: 50%; top: calc(100vh - 70px);
+  position: fixed; z-index: -1; pointer-events: none; left: 50%; top: calc(100vh - 70px); top: calc(100svh - 70px);
   width: 220vw; height: 220vw; transform: translateX(-50%); border-radius: 50%;
   background: radial-gradient(closest-side, #0b2350 0%, #071733 60%, #050c1f 100%);
   box-shadow: 0 -1px 0 rgba(160, 205, 255, 0.55), 0 -10px 40px rgba(110, 170, 255, 0.45),
@@ -151,6 +151,8 @@ main > * { min-width: 0; }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 3px 12px; font-size: 0.8rem; }
 .btn:disabled { opacity: 0.45; cursor: progress; }
+a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--text); }
+.btn kbd { margin-left: 6px; }
 .linkish { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
 .linkish:hover { text-decoration: underline; }
 
@@ -285,6 +287,7 @@ button.tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3p
 .telemetry-card .kv dd { overflow-wrap: anywhere; }
 .telemetry-card .callout { margin-top: 12px; }
 .vp-hint { color: var(--faint); font-size: 0.74rem; margin: 10px 6px 0; }
+.vp-hint.on-touch { display: none; }
 @media (max-width: 1000px) {
   .hero-stage { grid-template-columns: minmax(0, 1fr); }
   .telemetry-card { max-height: none; }
@@ -302,7 +305,7 @@ button.tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3p
 
 /* ---------------------------------------------------------------- filters */
 .filters { display: grid; gap: 12px; margin-bottom: 14px; }
-.search input, .field input[type=text], .field input[type=number], .field input[type=password], .field input:not([type]), .field textarea, select {
+.search input, .field input[type=text], .field input[type=email], .field input[type=number], .field input[type=password], .field input:not([type]), .field textarea, select {
   width: 100%; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px;
   outline: none; transition: border-color 0.2s, background 0.2s; }
 .search input:focus, .field input:focus, .field textarea:focus, select:focus { border-color: rgba(142, 197, 255, 0.6); background: rgba(142, 197, 255, 0.08); }
@@ -319,6 +322,8 @@ button.tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 3p
 .slider output { color: var(--text); font-variant-numeric: tabular-nums; }
 input[type=range] { accent-color: var(--accent); width: 100%; }
 select { padding: 7px 14px; }
+.sort-select { display: none; }  /* phones only: the table's headings sort everywhere else */
+.star-inline { display: none; }   /* phones only: the star column folds into the name */
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 12px; border-radius: 999px; font-size: 0.76rem;
         background: var(--accent-dim); border: 1px solid rgba(142, 197, 255, 0.4); animation: pop 0.2s var(--ease); }
@@ -461,6 +466,7 @@ table.objects { width: 100%; border-collapse: separate; border-spacing: 0 4px; f
 .banner.ok { background: rgba(94, 230, 181, 0.10); border: 1px solid rgba(94, 230, 181, 0.45); }
 .banner.info { background: rgba(142, 197, 255, 0.10); border: 1px solid rgba(142, 197, 255, 0.4); }
 .actions { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+.form .actions > div:last-child { margin-left: auto; }  /* Cancel and submit stay right when the test link is hidden */
 .idem-log { font-family: var(--mono); font-size: 0.72rem; color: var(--faint); margin: 0; white-space: pre-wrap; }
 .help td { padding: 5px 8px; }
 
@@ -585,7 +591,7 @@ html.with-backdrop:not(.no-backdrop) .horizon { display: none; }
 .segmented.compact label { padding: 5px 10px; }
 
 /* ---------------------------------------------------------------- the login page (ADR 0007) */
-.login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.login-wrap { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .login-card { width: min(400px, 100%); display: grid; gap: 16px; padding: 34px 30px; border-radius: var(--r-window); }
 .login-card h1 { font-size: 1.35rem; font-weight: 600; margin: 0; }
 .login-card p { margin: -6px 0 4px; }
@@ -624,3 +630,158 @@ table.users td.actions { display: flex; gap: 6px; flex-wrap: wrap; justify-conte
                color: #071022; background: linear-gradient(90deg, var(--gold), #ffd9a0); border-radius: 999px; padding: 2px 10px; }
 .prop-card:has(.kind-update) { border-color: rgba(243, 196, 107, 0.35); }
 .suggests .arrow { color: var(--gold); font-weight: 700; }
+
+/* ================================================================ touch screens and phones
+   Touch: no keyboard hints, no hover lift that sticks after a tap, and 44px targets for a finger.
+   Phones (640px and narrower): one column, a top bar that scrolls away, the objects as cards, a full-screen
+   detail sheet, lighter blur. Checked at 390 and 320 px wide. */
+
+@media (hover: none), (pointer: coarse) {
+  .key-hint, .preset kbd, .tips, #help-btn, .vp-hint.on-mouse, .dev-only { display: none; }
+  .vp-hint.on-touch { display: block; }
+  button.tile:hover, .prop-card:not(.skeleton):hover, .wl-item:hover, .orb:hover { transform: none; }
+  .btn:not(.primary):not(.danger):hover { background: rgba(255, 255, 255, 0.07); border-color: var(--line); }
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .btn, .btn.small { min-height: 44px; padding: 0 16px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  .linkish, .switch, .stem { min-height: 44px; }
+  .preset { min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; }
+  .segmented label { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
+  .chip button { min-width: 40px; min-height: 40px; }
+  .prop-name { padding: 12px 0; margin: -12px 0; }
+  .trace summary { padding: 13px 12px; }
+  .objects th button { padding: 14px 0; }
+  input[type=range] { height: 44px; }
+  input[type=checkbox] { width: 22px; height: 22px; }
+  .search input, .field input, .field textarea, select { min-height: 44px; }
+  /* iOS zooms the whole page into any field with text under 16px */
+  input, select, textarea { font-size: 16px; }
+}
+
+@media (max-width: 640px) {
+  html { overflow-x: clip; }  /* a safety net only: nothing below is wider than the screen */
+  html, html.with-backdrop:not(.no-backdrop) { --blur: blur(12px) saturate(150%); }
+  .tile, .telemetry-card, .prop-card, .chart-wrap, .wl-item {
+    -webkit-backdrop-filter: blur(10px) saturate(140%); backdrop-filter: blur(10px) saturate(140%); }
+
+  main { padding: 14px 12px 104px; gap: 18px; }
+
+  /* top bar: scrolls away; brand and status on the first row, the links on the second */
+  .topbar { position: relative; top: 0; margin: 10px 12px 0; padding: 10px 12px 10px 16px; border-radius: 28px; gap: 8px; }
+  .topbar-right { display: contents; }
+  .brand { flex: 1 0 55%; }
+  .brand .sub, #clock { display: none; }
+  .topbar .btn { flex: 1 1 28%; }
+
+  /* the summary: two windows a row, the big two across */
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; gap: 12px; }
+  .t-threat, .t-trend { grid-column: span 2; }
+  .tile, .tile.t-threat { min-height: 0; padding: 16px; gap: 10px; border-radius: 26px; }
+  .tile.t-threat { padding-bottom: 20px; }
+  .fig-n { font-size: 2.2rem; }
+  .story { font-size: 1rem; }
+  .stems { min-height: 0; gap: 4px; }
+  .stem .unit { font-size: 0.7rem; letter-spacing: 0.06em; }
+  .stem .unit .n { display: block; }
+  .dots { height: 96px; }
+  .ic { width: 34px; height: 34px; }
+  .radar, .grid100 { width: min(120px, 86%); margin: 4px 0; }
+
+  /* the 3D stage */
+  .hero { padding: 14px; border-radius: 30px; }
+  .hero-head { padding: 2px 4px 12px; }
+  .vp-title { font-size: 1.5rem; }
+  .vp-controls { width: 100%; flex-wrap: wrap; }
+  .vp-controls .segmented { flex: 1 1 auto; }
+  .vp-controls .segmented label { flex: 1; }
+  .vp-frame { height: clamp(300px, 52vh, 420px); height: clamp(300px, 52svh, 420px); border-radius: 22px; }
+  .telemetry-card { padding: 16px 18px; border-radius: 22px; }
+  .telemetry-card .kv { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); }
+  .telemetry-card .kv dt { white-space: normal; }
+
+  /* panels and the analyst */
+  .panel { padding: 18px 16px; border-radius: 28px; }
+  .panel + .panel { margin-top: 14px; }
+  .side { position: static; }
+  #proposal-tabs { display: flex; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  #proposal-tabs::-webkit-scrollbar { display: none; }
+  #proposal-tabs label { flex: 1 0 auto; padding: 0 10px; }
+  .prop-card { padding: 16px; border-radius: 24px; }
+
+  /* filters and the approach map */
+  .sort-select { display: grid; }
+  .chart-wrap { padding: 12px 12px 6px; border-radius: 22px; }
+  .chart { height: 230px; }
+  .chart-story { font-size: 1rem; }
+  .chart-meta { justify-items: start; text-align: left; }
+  .chart .axis text { font-size: 10.5px; }
+
+  /* the objects as cards: name and alert, the pass, then distance, velocity and size */
+  .table-wrap { overflow: visible; }
+  table.objects, .objects tbody { display: block; }
+  .objects thead { display: none; }
+  .objects tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 10px; margin-bottom: 8px; padding: 11px 14px;
+    grid-template-areas: "name name alert" "date date date" "dist vel size";
+    border-radius: 18px; background: var(--tile); border: 1px solid var(--line-soft); }
+  .objects td, .objects td:first-child, .objects td:last-child {
+    display: block; padding: 0; border: 0; border-radius: 0; white-space: normal; text-align: left; min-width: 0; }
+  .objects tbody tr td, .objects tbody tr:hover td, .objects tbody tr.hot td, .objects tbody tr.cursor td { background: transparent; }
+  .objects tbody tr.hot { background: var(--tile-hover); }
+  .objects tbody tr.cursor { background: rgba(142, 197, 255, 0.12); border-color: rgba(142, 197, 255, 0.35); }
+  .objects td.num { text-align: left; }
+  .objects .distbar { max-width: 18px; margin-right: 6px; }
+  .objects td.c-star { display: none; }
+  .objects .star-inline { display: inline; }
+  .objects .c-name { grid-area: name; max-width: none; overflow-wrap: anywhere; font-weight: 600; }
+  .objects .c-alert { grid-area: alert; justify-self: end; }
+  .objects .c-date { grid-area: date; margin-bottom: 4px; color: var(--muted); font-size: 0.8rem; }
+  .objects .c-dist { grid-area: dist; }
+  .objects .c-vel { grid-area: vel; }
+  .objects .c-size { grid-area: size; }
+  .objects td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 0.66rem; font-weight: 600;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .objects tbody tr.compared td:first-child::after { content: none; }
+  .objects tbody tr.compared .c-name::after { content: " ⇆"; color: var(--accent); }
+  .pager { flex-wrap: nowrap; }
+  .pager-range { display: none; }
+
+  /* small labels a phone can read */
+  .badge, .prio, .pha-tag, .src, .tag, .kind-update, .trig { font-size: 0.7rem; }
+  .prop-metrics dt, .unit, .eyebrow, .verdict span, .tab-count:not(:empty) { font-size: 0.7rem; }
+
+  /* the dock, the compare tray and toasts */
+  .dock { bottom: 12px; gap: 10px; padding: 7px 9px; }
+  .orb { width: 46px; height: 46px; }
+  .compare { left: 12px; right: 12px; bottom: 80px; flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x mandatory; padding: 10px; }
+  .compare > .cmp-card { flex: 0 0 78%; max-width: none; scroll-snap-align: start; }
+  .compare > .btn { flex: none; }
+  .toasts { left: 12px; right: 12px; bottom: 80px; }
+  .toast { max-width: none; }
+
+  /* the detail drawer becomes a full-screen sheet; dialogs fill the width */
+  .drawer { inset: 0; width: 100%; border-radius: 0; padding: 18px 18px calc(40px + env(safe-area-inset-bottom)); }
+  .drawer h2.name { font-size: 1.45rem; margin-right: 64px; }
+  .drawer-close { top: 12px; right: 12px; }
+  .drawer .actions .btn { flex: 1 1 100%; }
+  .dialog, .dialog.small { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); padding: 20px 18px; border-radius: 24px; }
+
+  /* Users and Agents: every row a card, each cell naming itself */
+  .admin-wrap { padding: 16px 12px; }
+  .admin-wrap header { flex-wrap: wrap; }
+  .admin-wrap form .field { flex: 1 1 100%; }
+  .admin-wrap form .field[style] { flex: 1 1 auto !important; }
+  .admin-wrap .table-wrap { overflow: visible; }
+  table.users, table.users tbody, table.users tr, table.users td { display: block; }
+  table.users thead { display: none; }
+  table.users tr { padding: 12px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+  table.users td { border: 0; padding: 3px 0; }
+  table.users td.lead { font-weight: 600; overflow-wrap: anywhere; }
+  table.users td[data-label] { display: flex; justify-content: space-between; gap: 12px; }
+  table.users td[data-label]::before { content: attr(data-label); color: var(--muted); }
+  table.users td.actions { display: flex; justify-content: flex-start; padding-top: 8px; }
+  #mcp-url { overflow-wrap: anywhere; }
+  .login-card { padding: 28px 22px; }
+}
+

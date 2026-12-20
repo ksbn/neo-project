@@ -26,9 +26,9 @@ async function load() {
       return;
     }
     clear(body, data.items.map((agent) => el("tr", {},
-      el("td", {}, agent.name ?? "An unnamed agent"),
-      el("td", {}, day(agent.connected_at)),
-      el("td", {}, day(agent.expires_at)),
+      el("td", { class: "lead" }, agent.name ?? "An unnamed agent"),
+      el("td", { dataset: { label: "Connected" } }, day(agent.connected_at)),
+      el("td", { dataset: { label: "Ends unless used by" } }, day(agent.expires_at)),
       el("td", { class: "actions" }, el("button", { class: ["btn", "small", "danger"], type: "button",
         onclick: async () => {
           if (!confirm(`Disconnect ${agent.name ?? "this agent"}? It stops working with your watchlist at once.`)) return;

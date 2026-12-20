@@ -51,11 +51,12 @@ function row(user, me) {
           act(api.removeUser(user.id), `${user.email} was removed.`);
         }
       } }, "Remove"));
+  // data-label: on a phone each row becomes a card and the cells name themselves (app.css, table.users).
   return el("tr", {},
-    el("td", {}, user.email, user.email === me ? el("span", { class: "muted" }, " (you)") : null),
-    el("td", {}, user.role),
-    el("td", {}, status),
-    el("td", {}, when(user.last_sign_in_at)),
+    el("td", { class: "lead" }, user.email, user.email === me ? el("span", { class: "muted" }, " (you)") : null),
+    el("td", { dataset: { label: "Role" } }, user.role),
+    el("td", { dataset: { label: "Status" } }, status),
+    el("td", { dataset: { label: "Last sign-in" } }, when(user.last_sign_in_at)),
     actions);
 }
 

@@ -7,7 +7,12 @@ import { el, svg, clear } from "./dom.js";
 const COLORS = { info: "#8ec5ff", watch: "#ffd66b", warning: "#ffad5c", critical: "#ff6b7a" };
 const QUIET = "#ffffff";
 // Reference-line labels sit in a right margin, like a chart printed on glass.
-const PAD = { left: 14, right: 78, top: 16, bottom: 28 };
+const WIDE_PAD = { left: 14, right: 78, top: 16, bottom: 28 };
+// On a narrow chart the margin would take a third of the plot: the labels move inside, over their lines.
+const NARROW_PAD = { left: 18, right: 8, top: 16, bottom: 28 };
+const NARROW = 480;
+// A finger needs a bigger target than a 5px dot: an invisible ring around each one takes the tap.
+const TOUCH = matchMedia("(pointer: coarse)");
 const DAY = 86_400_000;
 const MD = (t) => { const d = new Date(t); return `${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`; };
 
@@ -43,6 +48,10 @@ export class ApproachMap {
       clear(container, el("div", { class: "state" }, "No passes to plot for these filters."));
       return;
     }
+    const narrow = width < NARROW, PAD = narrow ? NARROW_PAD : WIDE_PAD;
+    const label = (y, text, cls) => (narrow
+      ? svg("text", { class: cls, x: width - PAD.right - 4, y: y - 5, "text-anchor": "end" }, text)
+      : svg("text", { class: cls, x: width - PAD.right + 12, y: y + 3 }, text));
     const dates = items.map((o) => Date.parse(o.latest_approach.date));
     const lds = items.map((o) => o.latest_approach.miss_distance_ld);
     const x0 = Math.min(...dates) - DAY, x1 = Math.max(...dates) + DAY;
@@ -69,11 +78,11 @@ export class ApproachMap {
       const v = 10 ** p, y = sy(v);
       if (v === 1) continue;  // the Moon's line is drawn below
       grid.append(svg("line", { x1: PAD.left, x2: right, y1: y, y2: y }));
-      axis.append(svg("text", { x: right + 12, y: y + 3 }, `${v >= 1 ? v : v.toFixed(1)} LD`));
+      axis.append(label(y, `${v >= 1 ? v : v.toFixed(1)} LD`));
     }
     if (1 >= 10 ** y0 && 1 <= 10 ** y1) {  // the Moon's distance
       root.append(svg("line", { class: "ld1", x1: PAD.left, x2: right, y1: sy(1), y2: sy(1) }));
-      axis.append(svg("text", { class: "moon", x: right + 12, y: sy(1) + 3 }, "MOON 1 LD"));
+      axis.append(label(sy(1), "MOON 1 LD", "moon"));
     }
     const span = (x1 - x0) / DAY, perDay = (right - PAD.left) / span;  // a date label needs about 58px
     const stepDays = [1, 2, 4, 7, 10, 14, 30, 60].find((d) => d * perDay >= 58) ?? 90;
@@ -112,17 +121,21 @@ export class ApproachMap {
       const x = localX(e);
       brush.setAttribute("x", Math.min(start, x)); brush.setAttribute("width", Math.abs(x - start));
     });
+    // The browser took the gesture over (a vertical scroll on a touch screen): drop the half-drawn brush.
+    hit.addEventListener("pointercancel", () => { start = null; brush.setAttribute("visibility", "hidden"); });
     hit.addEventListener("pointerup", (e) => {
       if (start === null) return;
       const x = localX(e), a = Math.min(start, x), b = Math.max(start, x);
       start = null; brush.setAttribute("visibility", "hidden");
-      if (b - a < 8) return;
+      if (b - a < 8) return;  // a tap, not a drag
       const iso = (t) => new Date(t).toISOString().slice(0, 10);
       this.handlers.onBrush?.(iso(tx(a)), iso(tx(b)));
     });
 
     // dots, largest first so small ones stay clickable
     const tooltip = el("div", { class: "tooltip", hidden: true });
+    const rings = svg("g", { class: "dot-hits" });  // under every dot, so a ring never covers a neighbour
+    root.append(rings);
     const sorted = [...items].sort((a, b) => (b.estimated_diameter_max_m ?? 0) - (a.estimated_diameter_max_m ?? 0));
     for (const o of sorted) {
       const a = o.latest_approach;
@@ -147,6 +160,12 @@ export class ApproachMap {
       dot.addEventListener("blur", hide);
       dot.addEventListener("click", () => this.handlers.onSelect?.(o.neo_reference_id));
       dot.addEventListener("keydown", (e) => { if (e.key === "Enter") this.handlers.onSelect?.(o.neo_reference_id); });
+      if (TOUCH.matches) {
+        const ring = svg("circle", { class: "dot-hit", cx: dot.getAttribute("cx"), cy: dot.getAttribute("cy"), r: 14, fill: "transparent",
+          "aria-hidden": "true" });
+        ring.addEventListener("click", () => { show(); this.handlers.onSelect?.(o.neo_reference_id); });
+        rings.append(ring);
+      }
       root.append(dot);
     }
     clear(container, root, tooltip);

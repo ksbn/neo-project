@@ -55,6 +55,12 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 5000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
+// On a touch screen the scene is more than half the phone's height: if one finger rotated it, the page could
+// not be scrolled past it. One finger scrolls the page; two fingers rotate and pinch to zoom.
+if (matchMedia("(pointer: coarse)").matches) {
+  controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
+  renderer.domElement.style.touchAction = "pan-y";
+}
 
 function resize() {
   const { clientWidth: w, clientHeight: h } = viewport;
