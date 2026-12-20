@@ -60,7 +60,6 @@ export class WatchForm {
     });
 
     this.banner = el("div", { role: "alert" });
-    this.log = el("pre", { class: "idem-log", hidden: true });
     this.submitBtn = el("button", { class: ["btn", "primary"], type: "submit" }, "★ Watch");
 
     const form = el("form", { class: "form", novalidate: true, onsubmit: (e) => { e.preventDefault(); this.submit(); } },
@@ -75,7 +74,6 @@ export class WatchForm {
       el("div", { class: "actions" },
         el("div", {}, el("button", { class: ["btn", "ghost"], type: "button", onclick: () => this.dialog.close() }, "Cancel"),
           " ", this.submitBtn)),
-      this.log,
     );
     clear(this.dialog, el("h2", { id: "watch-dialog-title" }, "Add to watchlist"), form);
   }
@@ -116,17 +114,12 @@ export class WatchForm {
 
   setBanner(kind, ...content) { clear(this.banner, kind ? el("div", { class: ["banner", kind] }, ...content) : null); }
 
-  logLine(text) { this.log.hidden = false; this.log.textContent += `${text}\n`; }
-
   async send(body) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await api.watch(body, this.key);
-        this.logLine(`→ ${res.status} ${res.headers.get("Idempotent-Replayed") === "true" ? "replayed" : "created"}  key ${this.key.slice(0, 8)}…`);
-        return res;
+        return await api.watch(body, this.key);
       } catch (err) {
         const transient = err.status === 0 || err.status === 503;
-        this.logLine(`→ ${err.status || "network error"} ${err.code}${transient && attempt < RETRY_DELAYS_MS.length ? " · retrying with the same key" : ""}`);
         if (!transient || attempt >= RETRY_DELAYS_MS.length) throw err;
         await sleep(RETRY_DELAYS_MS[attempt]);
       }

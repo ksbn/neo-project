@@ -5,7 +5,7 @@
 // Unknown values are shown as unknown, never as 0.
 
 import { api } from "./api.js";
-import { badge, clear, el, ld, metres, na, num, relativeDays } from "./dom.js";
+import { alertBadge, clear, el, ld, metres, na, num, relativeDays } from "./dom.js";
 
 const UNTRACKED = () => na("N/A (untracked)");
 
@@ -53,12 +53,12 @@ export class Viewport {
     const o = d.orbit, a = d.latest_approach, next = d.next_predicted_approach;
     clear(this.title, el("span", { class: "vp-name" }, d.name),
       d.watched ? el("span", { class: "star", title: "On the watchlist" }, " ★") : null,
-      el("span", { class: "vp-sub" }, badge(d.alert_level),
+      el("span", { class: "vp-sub" }, alertBadge(d.alert_level),
         d.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "Potentially hazardous") : null,
         a ? ` Latest pass ${a.date} · ${ld(a.miss_distance_ld)}` : " No recorded pass"));
     const rows = [
       ["Object ID", d.neo_reference_id],
-      ["Alert", badge(d.alert_level)],
+      ["Alert", alertBadge(d.alert_level)],
       ["Latest pass", a ? `${a.date} · ${ld(a.miss_distance_ld)}` : na("none recorded")],
       ["Velocity", a ? `${a.relative_velocity_km_s.toFixed(2)} km/s` : na()],
       ["Diameter (est.)", d.estimated_diameter_max_m === null ? na("Unknown")

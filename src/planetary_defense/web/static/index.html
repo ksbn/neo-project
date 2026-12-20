@@ -86,6 +86,7 @@
       <p class="analyst-hint muted">The analyst only <b>proposes</b> objects to watch; nothing reaches the watchlist until you approve it.</p>
       <div id="analysis-result" aria-live="polite"></div>
       <div id="proposals" class="prop-grid"></div>
+      <div id="proposals-more" class="prop-more"></div>
     </section>
 
     <div class="layout">
@@ -173,6 +174,7 @@
             <li><kbd>1</kbd>–<kbd>6</kbd> presets</li><li><kbd>Esc</kbd> close</li>
             <li><kbd>p</kbd> proposals</li>
           </ul>
+          <button id="tips-help" class="btn small tips-all" type="button">Show all shortcuts</button>
         </section>
       </aside>
     </div>
@@ -209,7 +211,7 @@
       <tr><td><kbd>0</kbd></td><td>Clear all filters</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close the drawer or dialog</td></tr>
     </table>
-    <form method="dialog"><button class="btn">Close</button></form>
+    <form method="dialog" class="dialog-close"><button class="btn">Close</button></form>
   </dialog>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 </body>

@@ -77,3 +77,8 @@ export const SEVERITIES = ["info", "watch", "warning", "critical"];
 export function badge(level) {
   return level ? el("span", { class: `badge sev-${level}` }, level) : el("span", { class: "sev-none", title: "No alert" }, "—");
 }
+
+/** The same badge where it stands on its own (a title, a telemetry row): a bare dash there reads as a stray mark. */
+export function alertBadge(level) {
+  return level ? badge(level) : el("span", { class: "badge sev-none" }, "no alert");
+}

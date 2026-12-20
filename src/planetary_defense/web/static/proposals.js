@@ -83,6 +83,8 @@ export class ProposalsPanel {
     this.status = "pending";
     this.limit = PAGE;
     this.list = $("#proposals", root);
+    // "Show more" sits under the grid, not in it: a full-width item would keep empty columns open beside 3 cards.
+    this.more = $("#proposals-more", root);
     this.result = $("#analysis-result", root);
     this.count = $("#proposals-count", root);
     this.analyzeBtn = $("#analyze", root);
@@ -136,6 +138,7 @@ export class ProposalsPanel {
   }
 
   render(data) {
+    clear(this.more);
     if (!data.items.length) {
       const empty = {
         pending: ["✦", "No pending proposals.", "Press Analyze: the rules scan recent and predicted passes for objects worth watching."],
@@ -148,9 +151,9 @@ export class ProposalsPanel {
       return;
     }
     const more = data.pagination.total - data.items.length;
-    clear(this.list, data.items.map((p) => this.card(p)),
-      more > 0 ? el("div", { class: "wide center" }, el("button", { class: ["btn", "small"], type: "button",
-        onclick: () => { this.limit += PAGE; this.load(); } }, `Show ${Math.min(more, PAGE)} more of ${more}`)) : null);
+    clear(this.list, data.items.map((p) => this.card(p)));
+    clear(this.more, more > 0 ? el("button", { class: ["btn", "small"], type: "button",
+        onclick: () => { this.limit += PAGE; this.load(); } }, more > PAGE ? `Show ${PAGE} more (${more} left)` : `Show ${more} more`) : null);
   }
 
   card(p) {
