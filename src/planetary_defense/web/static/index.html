@@ -59,7 +59,8 @@
           <div id="telemetry"></div>
         </aside>
       </div>
-      <p class="vp-hint">Click a row, a dot or a watchlist entry to track it · <kbd>v</kbd> tracks the selected row · drag to rotate, scroll to zoom</p>
+      <p class="vp-hint on-mouse">Click a row, a dot or a watchlist entry to track it · <kbd>v</kbd> tracks the selected row · drag to rotate, scroll to zoom</p>
+      <p class="vp-hint on-touch">Tap a row, a dot or a watchlist entry to track it · two fingers rotate and pinch to zoom</p>
     </section>
 
     <section id="analyst" class="panel analyst" aria-labelledby="analyst-title">
@@ -96,7 +97,7 @@
 
         <div class="filters" role="search">
           <div class="search">
-            <input id="q" type="search" placeholder="Search by name  ( / )" autocomplete="off" aria-label="Search by name">
+            <input id="q" type="search" placeholder="Search by name" autocomplete="off" aria-label="Search by name">
           </div>
           <div id="presets" class="presets" role="group" aria-label="Filter presets"></div>
           <div class="sliders">
@@ -119,6 +120,20 @@
               </select>
             </label>
           </div>
+          <!-- Phones show the table as cards, without its sortable headings: this menu sorts instead. -->
+          <label class="select sort-select">
+            <span>Sort by</span>
+            <select id="sort">
+              <option value="-approach_date">Newest pass first</option>
+              <option value="approach_date">Oldest pass first</option>
+              <option value="distance">Closest first</option>
+              <option value="-distance">Farthest first</option>
+              <option value="-velocity">Fastest first</option>
+              <option value="velocity">Slowest first</option>
+              <option value="-diameter">Largest first</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
           <div id="active-filters" class="chips" aria-label="Active filters"></div>
         </div>
 

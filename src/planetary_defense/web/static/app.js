@@ -33,6 +33,17 @@ const COLUMNS = [
 const state = { filters: { ...DEFAULT_FILTERS }, offset: 0, items: [], total: 0, cursor: -1, hot: null,
                 compare: new Map(), listCtl: null, chartCtl: null, track: null };
 
+// A mouse or trackpad (not a touch screen): only then are the keyboard hints worth showing.
+const HAS_KEYBOARD = matchMedia("(hover: hover) and (pointer: fine)").matches;
+
+/** Track ``id`` in the 3D viewport and bring the viewport on screen if it is scrolled away (on a phone it is
+ *  thousands of pixels from the watchlist and the approach map, so the change would go unseen). */
+function showIn3D(id) {
+  viewport.track(id);
+  const r = $("#vp-frame").getBoundingClientRect();
+  if (r.bottom < 120 || r.top > innerHeight - 120) $(".hero").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 // ------------------------------------------------------------------ toasts and API status
 
 function toast(text, kind = "") {
@@ -141,7 +152,7 @@ function threatTile(counts, total, worst) {
       SEVERITIES.map((k) => el("button", { type: "button", class: "stem", title: `Show ${k} and worse`,
         style: `--h: ${(10 + 120 * Math.log1p(counts[k]) / Math.log1p(peak)).toFixed(1)}px; --c: var(--${k})`,
         onclick: () => setFilters({ min_severity: k }) },
-        el("span", { class: "rod", "aria-hidden": "true" }), el("span", { class: "unit" }, `${k} ${counts[k]}`)))),
+        el("span", { class: "rod", "aria-hidden": "true" }), el("span", { class: "unit" }, k, " ", el("span", { class: "n" }, counts[k]))))),
     el("div", { class: "verdict" }, el("b", {}, worst ? worst[0].toUpperCase() + worst.slice(1) : "Quiet"),
       el("span", {}, "threat picture")));
 }
@@ -203,7 +214,7 @@ function closestTile(c) {
     mark = [svg("line", { x1: 80, y1: 80, x2: x, y2: y, class: "ray" }), svg("circle", { cx: x, cy: y, r: 5, class: "obj" })];
   }
   return el(c ? "button" : "article", { type: c ? "button" : undefined, class: ["tile", "t-closest"],
-    title: c ? `Track ${c.name} in the 3D viewport` : undefined, onclick: c ? () => viewport.track(c.neo_reference_id) : undefined },
+    title: c ? `Track ${c.name} in the 3D viewport` : undefined, onclick: c ? () => showIn3D(c.neo_reference_id) : undefined },
     tileHead("Closest recent pass"),
     svg("svg", { class: "radar", viewBox: "0 0 160 160", "aria-hidden": "true" }, rings,
       svg("circle", { cx: 80, cy: 80, r: 4, class: "earth" }), mark),
@@ -304,23 +315,25 @@ function renderTable() {
       onclick: () => { state.cursor = i; viewport.track(o.neo_reference_id); drawer.open(o.neo_reference_id); },
       onpointerenter: () => highlight(o.neo_reference_id), onpointerleave: () => highlight(null),
     },
-      el("td", {}, o.watched ? el("span", { class: "star", title: "On the watchlist" }, "★") : ""),
-      el("td", { class: "name-cell", title: o.name }, o.name, o.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "PHA") : null),
-      el("td", {}, a ? [a.date, el("span", { class: "muted" }, ` · ${relativeDays(a.date)}`)] : na("—")),
-      el("td", { class: "num" }, a ? [el("span", { class: "distbar", style: { width: `${Math.max(3, 46 * Math.log10(1 + a.miss_distance_ld) / Math.log10(1 + maxLd))}px`,
+      el("td", { class: "c-star" }, o.watched ? el("span", { class: "star", title: "On the watchlist" }, "★") : ""),
+      el("td", { class: ["name-cell", "c-name"], title: o.name },
+        o.watched ? el("span", { class: ["star", "star-inline"], "aria-hidden": "true" }, "★ ") : null,
+        o.name, o.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "PHA") : null),
+      el("td", { class: "c-date" }, a ? [a.date, el("span", { class: "muted" }, ` · ${relativeDays(a.date)}`)] : na("—")),
+      el("td", { class: ["num", "c-dist"], dataset: { label: "Distance" } }, a ? [el("span", { class: "distbar", style: { width: `${Math.max(3, 46 * Math.log10(1 + a.miss_distance_ld) / Math.log10(1 + maxLd))}px`,
         background: "currentColor", color: a.miss_distance_ld < 1 ? "var(--critical)" : a.miss_distance_ld <= 5 ? "var(--warning)" : "var(--accent)" } }), ld(a.miss_distance_ld)] : na("—")),
-      el("td", { class: "num" }, a ? `${a.relative_velocity_km_s.toFixed(1)} km/s` : na("—")),
-      el("td", { class: "num" }, metres(o.estimated_diameter_max_m)),
-      el("td", {}, badge(o.alert_level)));
+      el("td", { class: ["num", "c-vel"], dataset: { label: "Velocity" } }, a ? `${a.relative_velocity_km_s.toFixed(1)} km/s` : na("—")),
+      el("td", { class: ["num", "c-size"], dataset: { label: "Diameter" } }, metres(o.estimated_diameter_max_m)),
+      el("td", { class: "c-alert" }, badge(o.alert_level)));
     return row;
   });
   clear($("#table"), el("table", { class: "objects" }, el("thead", {}, head), el("tbody", {}, body)));
 
   const page = Math.floor(pagination.offset / PAGE) + 1, pages = Math.max(1, Math.ceil(total / PAGE));
   clear($("#pager"),
-    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.prev_offset === null, onclick: () => goPage(-1) }, "← Prev  ["),
-    el("span", { class: "muted" }, `Page ${page} of ${pages} · ${pagination.offset + 1}–${pagination.offset + items.length} of ${total}`),
-    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, "]  Next →"));
+    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.prev_offset === null, onclick: () => goPage(-1) }, "← Prev", el("kbd", { class: "key-hint" }, "[")),
+    el("span", { class: "muted" }, `Page ${page} of ${pages}`, el("span", { class: "pager-range" }, ` · ${pagination.offset + 1}–${pagination.offset + items.length} of ${total}`)),
+    el("button", { class: ["btn", "small"], type: "button", disabled: pagination.next_offset === null, onclick: () => goPage(1) }, el("kbd", { class: "key-hint" }, "]"), "Next →"));
 }
 
 function goPage(dir) {
@@ -365,6 +378,7 @@ function syncControls() {
   $("#vel").value = f.min_velocity_km_s ?? 0;
   $("#vel-out").textContent = f.min_velocity_km_s ? `${f.min_velocity_km_s} km/s` : "any";
   $("#sev").value = f.min_severity ?? "";
+  $("#sort").value = f.sort;
   for (const btn of $$("#presets .preset")) {
     const preset = PRESETS[Number(btn.dataset.index)];
     const wanted = { ...DEFAULT_FILTERS, sort: f.sort, ...preset.filters };
@@ -397,6 +411,8 @@ function buildFilters() {
     vel(e.target.value);
   });
   $("#sev").addEventListener("change", (e) => setFilters({ min_severity: e.target.value || null }));
+  $("#sort").addEventListener("change", (e) => setFilters({ sort: e.target.value }));
+  if (HAS_KEYBOARD) $("#q").placeholder = "Search by name  ( / )";
 }
 
 // ------------------------------------------------------------------ watchlist (GET /watchlist)
@@ -411,8 +427,8 @@ async function loadWatchlist() {
       return;
     }
     clear(box, data.items.map((w) => el("div", { class: "wl-item", tabindex: 0, role: "button",
-      onclick: () => viewport.track(w.neo_reference_id),
-      onkeydown: (e) => e.key === "Enter" && viewport.track(w.neo_reference_id) },
+      onclick: () => showIn3D(w.neo_reference_id),
+      onkeydown: (e) => e.key === "Enter" && showIn3D(w.neo_reference_id) },
       el("span", {}, w.name), el("span", { class: `prio prio-${w.priority}` }, w.priority),
       el("div", { class: "meta" }, w.alert_threshold_ld !== null ? `flag ≤ ${w.alert_threshold_ld} LD · ` : "",
         `added ${timeAgo(w.created_at)} `, w.tags.map((t) => el("span", { class: "tag" }, t))))),
@@ -435,6 +451,7 @@ async function toggleCompare(item) {
   }
   renderCompare();
   for (const tr of $$("#table tbody tr")) tr.classList.toggle("compared", state.compare.has(tr.dataset.id));
+  drawer.syncCompare();
 }
 
 function renderCompare() {
@@ -459,7 +476,7 @@ function renderCompare() {
       el("div", { class: mark(item.estimated_diameter_max_m, biggest) }, "Diameter ", metres(item.estimated_diameter_max_m)),
       el("div", {}, "Next pass ", detail === null ? "…" : next ? `${next.date} · ${next.miss_distance_ld.toFixed(1)} LD` : na(detail.orbit.tracked ? "none listed" : "N/A (untracked)")),
       el("button", { class: "linkish", type: "button", onclick: () => toggleCompare(item) }, "remove"));
-  }), el("button", { class: ["btn", "small"], type: "button", onclick: () => { state.compare.clear(); renderCompare(); renderTable(); } }, "Clear ⇆"));
+  }), el("button", { class: ["btn", "small"], type: "button", onclick: () => { state.compare.clear(); renderCompare(); renderTable(); drawer.syncCompare(); } }, "Clear ⇆"));
 }
 
 // ------------------------------------------------------------------ keyboard
@@ -496,12 +513,14 @@ function onKey(e) {
 const chart = new ApproachMap($("#chart"), {
   story: $("#chart-story"),
   onHover: (id) => highlight(id),
-  onSelect: (id) => viewport.track(id),
+  onSelect: (id) => showIn3D(id),
   onBrush: (from, to) => setFilters({ approach_from: from, approach_to: to }),
 });
 const drawer = new DetailDrawer($("#drawer"), $("#scrim"), {
   onWatch: (d) => form.open({ neoId: d.neo_reference_id, name: d.name }),
   onView: (id) => { drawer.close(); viewport.track(id); $(".hero").scrollIntoView({ behavior: "smooth" }); },
+  onCompare: (d) => toggleCompare(d),
+  isCompared: (id) => state.compare.has(id),
 });
 const viewport = new Viewport({
   frame: $("#vp-frame"), title: $("#vp-title"), telemetry: $("#telemetry"), passGroup: $("#vp-pass"),

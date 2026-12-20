@@ -33,8 +33,8 @@ function orbitSketch(o) {
 }
 
 export class DetailDrawer {
-  constructor(drawer, scrim, { onWatch, onView, onClose }) {
-    Object.assign(this, { drawer, scrim, onWatch, onView, onClose });
+  constructor(drawer, scrim, { onWatch, onView, onClose, onCompare, isCompared }) {
+    Object.assign(this, { drawer, scrim, onWatch, onView, onClose, onCompare, isCompared });
     this.controller = null;
     this.currentId = null;
     scrim.addEventListener("click", () => this.close());
@@ -49,6 +49,7 @@ export class DetailDrawer {
     this.drawer.classList.add("open");
     this.drawer.setAttribute("aria-hidden", "false");
     this.scrim.hidden = false;
+    document.documentElement.classList.add("drawer-open");  // the page behind stays put while the sheet scrolls
     clear(this.drawer, this.closeButton(), el("div", { class: "skeleton", style: { height: "28px", width: "70%", marginTop: "28px" } }),
       el("div", { class: "skeleton", style: { height: "160px", marginTop: "18px" } }),
       el("div", { class: "skeleton", style: { height: "120px", marginTop: "18px" } }));
@@ -56,6 +57,7 @@ export class DetailDrawer {
     try {
       const { data } = await api.object(id, { signal: this.controller.signal });
       this.render(data);
+      this.syncCompare();
     } catch (err) {
       if (err.name === "AbortError") return;
       const notFound = err.status === 404;
@@ -74,13 +76,23 @@ export class DetailDrawer {
     this.drawer.classList.remove("open");
     this.drawer.setAttribute("aria-hidden", "true");
     this.scrim.hidden = true;
+    document.documentElement.classList.remove("drawer-open");
     this.currentId = null;
     this.onClose?.();
   }
 
   closeButton() {
     return el("button", { class: ["btn", "ghost", "small", "drawer-close"], type: "button", onclick: () => this.close(),
-      "aria-label": "Close detail" }, "✕ Esc");
+      "aria-label": "Close detail" }, "✕", el("kbd", { class: "key-hint" }, "Esc"));
+  }
+
+  /** The compare button's label follows the tray (x, or the tray's own remove, changes it too). */
+  syncCompare() {
+    const btn = this.drawer.querySelector(".compare-btn");
+    if (!btn || !this.currentId) return;
+    const on = Boolean(this.isCompared?.(this.currentId));
+    btn.setAttribute("aria-pressed", String(on));
+    btn.firstChild.textContent = on ? "⇆ Remove from compare" : "⇆ Compare";
   }
 
   render(d) {
@@ -103,7 +115,7 @@ export class DetailDrawer {
           d.watch.alert_threshold_ld !== null ? ` · flag within ${d.watch.alert_threshold_ld} LD` : " · no threshold",
           d.watch.note ? el("div", { class: "muted" }, `“${d.watch.note}”`) : null,
           d.watch.tags.length ? el("div", {}, d.watch.tags.map((t) => el("span", { class: "tag" }, t))) : null)
-      : el("button", { class: ["btn", "primary"], type: "button", onclick: () => this.onWatch(d) }, "★ Add to watchlist  (w)");
+      : el("button", { class: ["btn", "primary"], type: "button", onclick: () => this.onWatch(d) }, "★ Add to watchlist", el("kbd", { class: "key-hint" }, "w"));
 
     clear(this.drawer,
       this.closeButton(),
@@ -112,7 +124,9 @@ export class DetailDrawer {
       el("div", {}, badge(d.alert_level), d.is_potentially_hazardous ? el("span", { class: "pha-tag" }, "POTENTIALLY HAZARDOUS") : null,
         d.is_sentry_object ? el("span", { class: "pha-tag" }, "SENTRY") : null),
       el("section", { class: "actions" }, watch,
-        el("button", { class: ["btn"], type: "button", onclick: () => this.onView(d.neo_reference_id) }, "◎ View in 3D  (v)")),
+        el("button", { class: ["btn"], type: "button", onclick: () => this.onView(d.neo_reference_id) }, "◎ View in 3D", el("kbd", { class: "key-hint" }, "v")),
+        this.onCompare ? el("button", { class: ["btn", "compare-btn"], type: "button", "aria-pressed": "false",
+          onclick: () => this.onCompare(d) }, "⇆ Compare", el("kbd", { class: "key-hint" }, "x")) : null),
       el("section", {}, el("h3", {}, "Latest recorded pass"), kv(approachRows(d.latest_approach))),
       el("section", {}, el("h3", {}, "Next predicted Earth pass (NASA/JPL)"),
         d.next_predicted_approach ? kv(approachRows(d.next_predicted_approach))

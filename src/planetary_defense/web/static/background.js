@@ -20,7 +20,10 @@ async function exists(url) {
 export async function startBackground(video = document.getElementById("bg-video")) {
   if (!video) return;
   const root = document.documentElement;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches || Boolean(navigator.connection?.saveData);
+  // A phone gets the poster only: the video costs mobile data and battery, and the glass blur over a moving
+  // picture makes scrolling stutter on mid-range phones.
+  const phone = matchMedia("(max-width: 640px), (pointer: coarse) and (max-width: 1024px)").matches;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches || Boolean(navigator.connection?.saveData) || phone;
 
   if (video.poster) {
     const still = new Image();  // already loading for the CSS background: this only notices a failure

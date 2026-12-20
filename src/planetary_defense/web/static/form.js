@@ -73,7 +73,7 @@ export class WatchForm {
       field("tags", "Tags (lower-case, up to 5)", this.tagBox),
       this.banner,
       el("div", { class: "actions" },
-        el("button", { class: ["linkish"], type: "button", title: "Sends the same request twice at once with one Idempotency-Key",
+        el("button", { class: ["linkish", "dev-only"], type: "button", title: "Sends the same request twice at once with one Idempotency-Key",
           onclick: () => this.doubleSubmit() }, "Test: send twice"),
         el("div", {}, el("button", { class: ["btn", "ghost"], type: "button", onclick: () => this.dialog.close() }, "Cancel"),
           " ", this.submitBtn)),
