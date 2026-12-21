@@ -74,7 +74,7 @@ Keep both for step 3. A new `AUTH_SESSION_SECRET` later signs out every open ses
 4. Deploy (builds this repo's `Dockerfile` with Cloud Build, then starts the service):
 
    ```bash
-   scripts/deploy_cloud_run.sh          # region europe-west3 (Frankfurt); REGION=... to change
+   scripts/deploy_cloud_run.sh          # region europe-west1 (Belgium); REGION=... to change
    ```
 
    It prints the URL (`https://astraea-....run.app`). Open it: you get the login page. Run the same command
@@ -218,13 +218,13 @@ run again (existing parts are skipped) and ends by printing three values.
 
 None of the printed values is a secret. **In GitHub**, Settings → Secrets and variables → Actions → **Variables**,
 add the three printed values as variables with those names, plus `CD_ENABLED` = `true`. (`GCP_REGION` defaults to
-`europe-west3` and `CLOUD_RUN_SERVICE` to `astraea`.) The database secrets are the ones the scheduled job already
+`europe-west1` and `CLOUD_RUN_SERVICE` to `astraea`.) The database secrets are the ones the scheduled job already
 uses.
 
 **Try it**: Actions → **Deploy** → Run workflow (branch `main`). The run's summary names the new revision.
 
 **Roll back**: Cloud Run → the service → **Revisions** → the previous revision → **Manage traffic** → 100%. Or:
-`gcloud run services update-traffic astraea --region europe-west3 --to-revisions REVISION=100` (then
+`gcloud run services update-traffic astraea --region europe-west1 --to-revisions REVISION=100` (then
 `--to-latest` again once a fixed version is deployed, so later deploys move traffic).
 
 ## 9. Sign-in with Google and the list of users (ADR 0014)
@@ -280,8 +280,8 @@ anyone with view access to the project can read them there. Delete the old revis
 traffic, and the current one is kept:
 
 ```bash
-gcloud run revisions list --service astraea --region europe-west3
-gcloud run revisions delete REVISION_NAME --region europe-west3   # for each one except the first (current) line
+gcloud run revisions list --service astraea --region europe-west1
+gcloud run revisions delete REVISION_NAME --region europe-west1   # for each one except the first (current) line
 ```
 
 For extra safety, change the values that were visible there afterwards (a new Groq or NASA key, a new session
