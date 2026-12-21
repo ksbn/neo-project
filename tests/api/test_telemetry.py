@@ -8,6 +8,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import nullcontext
+from datetime import date
 from typing import Any
 
 import pytest
@@ -17,11 +18,14 @@ from fastapi.testclient import TestClient
 
 from planetary_defense.api.app import create_app
 from planetary_defense.api.errors import RateLimiter
+from planetary_defense.cli import ExitCode
 from planetary_defense.config import LlmConfig, Settings, TelemetryConfig, parse_otlp_headers
 from planetary_defense.domain.errors import ConfigError, LlmUnavailable
 from planetary_defense.infrastructure import telemetry as otel
 from planetary_defense.infrastructure.llm import HttpLlmClient
+from planetary_defense.infrastructure.repository import AsteroidRepository
 
+from ..test_cli import ENV, FEED, run, week_feed
 from .conftest import NEAR, TODAY
 from .test_analyst_agent import ScriptedChat, decide, item
 
@@ -169,6 +173,81 @@ def test_llm_requests_are_counted_by_outcome_with_latency_and_tokens(otel_c):
     prompt = (("provider", "groq"), ("type", "prompt"))
     assert tokens[prompt] - before.get(prompt, 0) == 120
     assert otel_c.metric("astraea.llm.duration")[(("outcome", "ok"), ("provider", "groq"))] >= 1
+
+
+def change(after: dict, before: dict, *attributes: tuple[str, Any]) -> float:
+    key = tuple(sorted(attributes))
+    return after.get(key, 0) - before.get(key, 0)
+
+
+PIPELINE_METRICS = ("astraea.pipeline.runs", "astraea.pipeline.duration", "astraea.pipeline.objects",
+                    "astraea.pipeline.alerts")
+
+
+@responses.activate
+def test_a_pipeline_run_is_measured(conn, otel_c):
+    responses.get(FEED, json=week_feed(date(2026, 11, 1), "m"))  # 7 new asteroids, each passing at 11.9 LD
+    store = lambda settings: nullcontext(AsteroidRepository(conn))  # noqa: E731
+    before = {name: otel_c.metric(name) for name in PIPELINE_METRICS}
+
+    code = run(["--start", "2026-11-01", "--end", "2026-11-07"], env={**ENV, "ALERT_WATCH_LD": "12"}, open_store=store)
+
+    assert code == ExitCode.OK
+    after = {name: otel_c.metric(name) for name in PIPELINE_METRICS}
+    runs, duration, objects, alerts = (after[n] for n in PIPELINE_METRICS)
+    assert change(runs, before["astraea.pipeline.runs"], ("outcome", "ok")) == 1
+    assert change(duration, before["astraea.pipeline.duration"], ("outcome", "ok")) == 1
+    assert change(objects, before["astraea.pipeline.objects"], ("change", "inserted")) == 7
+    assert change(alerts, before["astraea.pipeline.alerts"], ("level", "watch")) == 7
+
+
+@responses.activate
+def test_a_failed_pipeline_run_is_counted_with_its_reason(conn, otel_c):
+    responses.get(FEED, status=503)
+    before = otel_c.metric("astraea.pipeline.runs")
+
+    code = run(["--start", "2026-11-01"], open_store=lambda settings: nullcontext(AsteroidRepository(conn)))
+
+    assert code == ExitCode.API_UNAVAILABLE
+    after = otel_c.metric("astraea.pipeline.runs")
+    assert change(after, before, ("outcome", "failed"), ("reason", "api_unavailable")) == 1
+    assert change(after, before, ("outcome", "ok")) == 0
+
+
+@responses.activate
+def test_a_dry_run_is_not_counted(otel_c):
+    responses.get(FEED, json=week_feed(date(2026, 11, 1), "d"))
+    before = {name: otel_c.metric(name) for name in PIPELINE_METRICS}
+
+    assert run(["--start", "2026-11-01", "--end", "2026-11-07", "--dry-run"]) == ExitCode.OK
+
+    assert {name: otel_c.metric(name) for name in PIPELINE_METRICS} == before
+
+
+def test_a_crashed_pipeline_run_is_still_counted(conn, otel_c):
+    class BrokenFeed:
+        max_window_days = 7
+
+        def fetch_records(self, start_date, end_date):
+            raise KeyError("bug")
+
+    before = otel_c.metric("astraea.pipeline.runs")
+    with pytest.raises(KeyError):
+        run(["--start", "2026-11-01"], open_feed=lambda settings: nullcontext(BrokenFeed()),
+            open_store=lambda settings: nullcontext(AsteroidRepository(conn)))
+    assert change(otel_c.metric("astraea.pipeline.runs"), before, ("outcome", "crashed")) == 1
+
+
+def test_every_process_reports_as_its_own_instance():
+    """Short jobs and new Cloud Run instances must not restart one shared series at zero (it hid their counts)."""
+    first, second = (otel.build(TelemetryConfig(), "astraea-pipeline", span_exporter=InMemorySpanExporter(),
+                                metric_reader=InMemoryMetricReader(), log_exporter=InMemoryLogRecordExporter())
+                     for _ in range(2))
+    ids = [p.tracer.resource.attributes["service.instance.id"] for p in (first, second)]
+    assert all(ids) and ids[0] != ids[1]
+    assert first.tracer.resource.attributes["service.name"] == "astraea-pipeline"
+    for providers in (first, second):
+        otel.shutdown(providers)
 
 
 def test_logs_carry_their_trace(otel_c):

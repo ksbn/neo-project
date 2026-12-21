@@ -202,8 +202,9 @@ def main(
     today: Callable[[], date] = date.today,
 ) -> int:
     args = parse_args(argv)
-    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-                        datefmt="%Y-%m-%d %H:%M:%S")
+    from planetary_defense.infrastructure import log_format
+
+    log_format.configure("INFO", settings)
     try:
         settings = settings or Settings.load()
         if args.if_enabled and not settings.analyst_enabled():

@@ -377,3 +377,12 @@ def test_a_failing_orbit_cache_does_not_fail_the_run(caplog):
                 open_orbit_source=lambda s: nullcontext(FakeOrbitSource()))
     assert code == ExitCode.OK
     assert "Skipped warming orbits" in caplog.text
+
+
+@responses.activate
+def test_broken_telemetry_settings_never_stop_a_run(test_db, caplog):
+    responses.get(FEED, json=week_feed(date(2026, 11, 1), "t"))
+    env = {**ENV, "TELEMETRY_ENABLED": "true", "TELEMETRY_OTLP_ENDPOINT": "ftp://collector"}
+
+    assert run(["--start", "2026-11-01", "--end", "2026-11-07"], env=env, open_store=test_db) == ExitCode.OK
+    assert "Telemetry off: TELEMETRY_OTLP_ENDPOINT must start with http:// or https://" in caplog.text

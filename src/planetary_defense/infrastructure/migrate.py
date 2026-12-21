@@ -100,7 +100,9 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - wiring
     parser = argparse.ArgumentParser(description="Apply pending db/migrations with psycopg (dbmate-compatible).")
     parser.add_argument("--dir", type=Path, default=MIGRATIONS_DIR, help="Migrations folder (default: db/migrations).")
     args = parser.parse_args(argv)
-    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
+    from planetary_defense.infrastructure import log_format
+
+    log_format.configure("INFO")
     try:
         migrations = load(args.dir)
         with connect(Settings.load().db(), connect_timeout=15, application_name="neo-migrate") as conn:

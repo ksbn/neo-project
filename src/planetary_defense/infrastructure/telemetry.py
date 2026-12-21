@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -62,7 +63,11 @@ def build(config: TelemetryConfig, service_name: str, *, span_exporter: Any = No
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
+    # service.instance.id: one per process, so every process's counters are their own series (the "instance"
+    # label). Without it, each short neo-pipeline/neo-analyst run and each new Cloud Run instance restarted the
+    # same series at zero, and Prometheus can't tell a restart from no change: runs went uncounted.
     resource = Resource.create({"service.name": service_name, "service.namespace": "astraea",
+                                "service.instance.id": uuid.uuid4().hex,
                                 "deployment.environment.name": config.environment,
                                 "service.version": _version()})
     if span_exporter is None:

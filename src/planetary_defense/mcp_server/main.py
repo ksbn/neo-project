@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import sys
 from contextlib import AbstractContextManager
 
 
@@ -45,9 +44,11 @@ def main(argv: list[str] | None = None) -> None:  # pragma: no cover - starts a 
     from planetary_defense.infrastructure.db import open_pool, pooled
     from planetary_defense.mcp_server.server import Backend, build_server
 
-    logging.basicConfig(stream=sys.stderr, level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
-    log = logging.getLogger("neo-mcp")
     settings = Settings.load()
+    from planetary_defense.infrastructure import log_format
+
+    log_format.configure("INFO", settings)  # stderr: stdout carries the MCP protocol
+    log = logging.getLogger("neo-mcp")
     try:
         db = settings.db()
         thresholds = settings.alert_thresholds()

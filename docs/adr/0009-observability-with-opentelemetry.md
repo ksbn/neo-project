@@ -33,6 +33,18 @@ the Watchlist Analyst falls back to the rules, or how Groq behaves (latency, rat
   appears in any span. Passwords, cookies and the Groq key (a header) are never recorded; headers aren't captured.
 * **Short-lived jobs flush:** `neo-analyst` and the API shut the providers down on exit, so nothing is lost.
 
+## Update (21/12/2026)
+
+* **The pipeline is measured too:** `neo-pipeline` reports as `astraea-pipeline`: runs by outcome (failures by
+  the exit code's name), duration, asteroids by change, and alerts scored by level (`astraea.pipeline.*`). Dry runs
+  aren't counted. Data freshness is the question these answer: no `ok` run for many hours means stale alerts.
+* **One instance per process:** the resource carries a random `service.instance.id`. Before, every short job and
+  every new Cloud Run instance restarted the same series at zero, which Prometheus can't tell from "no change",
+  so their counts were lost.
+* **Structured logs on Cloud Run:** log lines are JSON with `severity`, `message`, `logger`, `time` and the
+  current `trace_id`/`span_id` (`infrastructure/log_format.py`), so Cloud Logging can filter by severity; plain text
+  had none. Text stays the default elsewhere; `LOG_FORMAT` overrides.
+
 ## Consequences
 
 * With telemetry off the cost is a few no-op calls. With it on, export is batched in background threads; if the
