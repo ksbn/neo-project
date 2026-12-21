@@ -33,7 +33,7 @@ jobs:
       url: ${{ steps.promote.outputs.url }}
     env:
       PROJECT: ${{ vars.GCP_PROJECT_ID }}
-      REGION: ${{ vars.GCP_REGION || 'europe-west3' }}
+      REGION: ${{ vars.GCP_REGION || 'europe-west1' }}
       SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'astraea' }}
 
     steps:
