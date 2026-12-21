@@ -68,7 +68,7 @@ from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
 from planetary_defense.config import AuthConfig, McpConfig
 from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
-from planetary_defense.domain.errors import NeoError
+from planetary_defense.domain.errors import NeoError, SignUpFull
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria, ProposalStatus
 from planetary_defense.domain.users import normalize_email
@@ -568,8 +568,13 @@ def create_app(
         except sessions.SignInFailed as exc:
             logger.warning("Google sign-in failed [%s]: %s", request.state.request_id, exc)
             return refused("failed")
-        with open_connection() as conn:
-            user = UserRepository(conn, admin_email=auth.admin_email).sign_in(subject, email, now)
+        try:
+            with open_connection() as conn:
+                user = UserRepository(conn, admin_email=auth.admin_email).sign_in(
+                    subject, email, now, sign_up_limit=auth.max_users if auth.open_signup else None)
+        except SignUpFull as exc:
+            logger.warning("A new Google account couldn't sign up: %s [%s]", exc, request.state.request_id)
+            return refused("full")
         if user is None:  # no email in the log: this person isn't a user
             logger.info("A Google account that isn't on the list tried to sign in [%s]", request.state.request_id)
             return refused("not_invited")

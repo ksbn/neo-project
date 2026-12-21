@@ -150,6 +150,9 @@ def test_auth_required_fails_closed():
     ({"AUTH_ANALYSES_PER_HOUR": "0"}, "AUTH_ANALYSES_PER_HOUR"),
     ({"AUTH_ANALYSES_PER_HOUR": "61"}, "AUTH_ANALYSES_PER_HOUR"),
     ({"AUTH_ANALYSES_PER_HOUR": "a few"}, "AUTH_ANALYSES_PER_HOUR"),
+    ({"AUTH_OPEN_SIGNUP": "maybe"}, "AUTH_OPEN_SIGNUP"),
+    ({"AUTH_MAX_USERS": "0"}, "AUTH_MAX_USERS"),
+    ({"AUTH_MAX_USERS": "lots"}, "AUTH_MAX_USERS"),
 ])
 def test_bad_sign_in_settings_are_config_errors(change, match):
     with pytest.raises(ConfigError, match=match):
@@ -161,6 +164,9 @@ def test_sign_in_settings_defaults_and_secrets_stay_out_of_repr():
     assert config is not None
     assert (config.admin_email, config.public_url) == (ADMIN, "https://astraea.example.run.app")
     assert (config.session_hours, config.cookie_secure, config.analyses_per_hour) == (12.0, True, 3)
+    assert (config.open_signup, config.max_users) == (False, 25)
+    opened = Settings({**SETTINGS, "AUTH_OPEN_SIGNUP": "true", "AUTH_MAX_USERS": "40"}).auth()
+    assert opened is not None and (opened.open_signup, opened.max_users) == (True, 40)
     assert SECRET not in repr(config) and "google-client-secret" not in repr(config)
     local = Settings({**SETTINGS, "AUTH_PUBLIC_URL": "http://localhost:8010"}).auth()
     assert local is not None and local.public_url == "http://localhost:8010"
@@ -314,6 +320,52 @@ def test_someone_not_on_the_list_is_refused(private, google, caplog):
     assert refusal(sign_in(private, google, "stranger@example.org")) == "not_invited"
     assert private.get("/objects").status_code == 401
     assert "stranger@example.org" not in caplog.text and "isn't on the list" in caplog.text
+
+
+def open_app(seeded, clock, google, max_users: int = 25):
+    config = AuthConfig(SECRET, CLIENT_ID, "google-client-secret", ADMIN, BASE, cookie_secure=False,
+                        open_signup=True, max_users=max_users)
+    return client_for(private_app(seeded, clock, google, config))
+
+
+def test_with_open_sign_up_anyone_with_google_gets_in_as_a_user(seeded, clock, google):
+    admin = open_app(seeded, clock, google)
+    assert sign_in(admin, google).status_code == 200
+    newcomer = open_app(seeded, clock, google)
+    assert sign_in(newcomer, google, "newcomer@example.org", sub="g-new").status_code == 200
+    assert newcomer.get("/auth/session").json()["role"] == "user"
+    assert newcomer.get("/users").status_code == 403  # a newcomer is never an admin
+    listed = {u["email"]: u for u in admin.get("/users").json()["items"]}
+    assert listed["newcomer@example.org"]["signed_up"] and listed["newcomer@example.org"]["active"]
+    # Signing in again finds the same account rather than adding another.
+    assert sign_in(newcomer, google, "newcomer@example.org", sub="g-new").status_code == 200
+    assert len(admin.get("/users").json()["items"]) == 2
+
+
+def test_open_sign_up_stops_at_the_limit_and_keeps_paused_people_out(seeded, clock, google, caplog):
+    admin = open_app(seeded, clock, google, max_users=2)
+    sign_in(admin, google)
+    first = open_app(seeded, clock, google, max_users=2)
+    assert sign_in(first, google, "first@example.org", sub="g-first").status_code == 200
+    caplog.set_level("INFO")
+    late = open_app(seeded, clock, google, max_users=2)
+    assert refusal(sign_in(late, google, "late@example.org", sub="g-late")) == "full"
+    assert "late@example.org" not in caplog.text and "AUTH_MAX_USERS 2" in caplog.text
+    # Accounts already on the list still get in at the limit; a paused one doesn't sign up again.
+    assert sign_in(first, google, "first@example.org", sub="g-first").status_code == 200
+    first_id = user_id(admin, "first@example.org")
+    assert admin.patch("/users/{user_id}", path_params={"user_id": first_id}, json={"active": False}).status_code == 200
+    assert refusal(sign_in(first, google, "first@example.org", sub="g-first")) == "inactive"
+
+
+def test_open_sign_up_does_not_hand_over_an_address_on_the_list(seeded, clock, google):
+    admin = open_app(seeded, clock, google)
+    sign_in(admin, google)
+    add_user(admin, "ada@example.org")
+    ada = open_app(seeded, clock, google)
+    assert sign_in(ada, google, "ada@example.org", sub="g-ada").status_code == 200
+    impostor = open_app(seeded, clock, google)
+    assert refusal(sign_in(impostor, google, "ada@example.org", sub="g-impostor")) == "not_invited"
 
 
 def test_an_invited_user_signs_in_once_added(private, seeded, clock, google):

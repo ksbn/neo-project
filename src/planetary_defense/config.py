@@ -83,7 +83,9 @@ class LlmConfig:
 @dataclass(frozen=True)
 class AuthConfig:
     """Sign-in with Google for a private deployment (ADR 0014): only accounts on the allow-list (the ``users``
-    table) get in; ``admin_email`` is the first admin, who needs no invitation."""
+    table) get in; ``admin_email`` is the first admin, who needs no invitation. With ``open_signup`` (ADR 0017)
+    any Google account gets in and is added as a user at its first sign-in, while the list has fewer than
+    ``max_users`` accounts."""
 
     session_secret: str = field(repr=False)  # signs the session cookies; rotating it signs everyone out
     google_client_id: str
@@ -93,6 +95,8 @@ class AuthConfig:
     session_hours: float = 12.0
     cookie_secure: bool = True               # false only for local http testing
     analyses_per_hour: int = 3               # analyst runs per user (each can spend the LLM quota); admins: no limit
+    open_signup: bool = False                # anyone with a Google account may sign up (ADR 0017)
+    max_users: int = 25                      # with open_signup: no new accounts once the list has this many
 
 
 def _public_url(raw: str) -> str | None:
@@ -246,8 +250,15 @@ class Settings:
             raise ConfigError("AUTH_ANALYSES_PER_HOUR must be a whole number") from None
         if not 1 <= analyses <= 60:
             raise ConfigError("AUTH_ANALYSES_PER_HOUR must be between 1 and 60")
+        try:
+            max_users = int(env.get("AUTH_MAX_USERS") or 25)
+        except ValueError:
+            raise ConfigError("AUTH_MAX_USERS must be a whole number") from None
+        if not 1 <= max_users <= 10_000:
+            raise ConfigError("AUTH_MAX_USERS must be between 1 and 10000")
         return AuthConfig(secret, client_id, client_secret, admin_email, public_url, hours,
-                          _flag(env, "AUTH_COOKIE_SECURE", True), analyses)
+                          _flag(env, "AUTH_COOKIE_SECURE", True), analyses,
+                          _flag(env, "AUTH_OPEN_SIGNUP", False), max_users)
 
     def mcp(self) -> McpConfig | None:
         """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.

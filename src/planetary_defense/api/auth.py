@@ -241,6 +241,7 @@ def identity(config: AuthConfig, claims: Mapping[str, Any], nonce: str, now: dat
 #: What the login page says for each way a sign-in can end without a session (``/login.html?error=...``).
 SIGNIN_ERRORS: Final[dict[str, str]] = {
     "not_invited": "This Google account isn't on the ASTRAEA list. Ask an admin to add your email.",
+    "full": "ASTRAEA has no room for new accounts right now. Try again later.",
     "inactive": "Your ASTRAEA access is paused. Ask an admin.",
     "cancelled": "Sign-in was cancelled.",
     "expired": "That sign-in took too long or was started elsewhere. Try again.",

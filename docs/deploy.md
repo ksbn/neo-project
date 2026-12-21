@@ -336,6 +336,10 @@ address to check.
 days), with no security review. From then on anyone you add on the Users page can sign in; the test-user list is no
 longer needed. Agents connected at the old address must connect again at the new one.
 
+To let anyone with a Google account in, without an invitation (ADR 0017), add to `deploy/cloudrun.env.yaml`
+`AUTH_OPEN_SIGNUP: "true"` and `AUTH_MAX_USERS: "25"` (the most accounts in all), then run
+`scripts/deploy_cloud_run.sh`. Each new account gets its own scheduled analyst run, on your Groq quota.
+
 **7. Retire Frankfurt** once the new address works: `gcloud run services delete astraea --region europe-west3`, and the
 old run.app redirect URI in the Google client.
 
