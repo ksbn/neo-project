@@ -141,10 +141,11 @@ Errors: each adapter turns its library's exceptions into one `NeoError` subclass
 flowchart LR
     N["migrate new name<br/>creates timestamped .sql"] --> PR["Open a PR"]
     PR --> CI{"CI on fresh Postgres"}
-    CI -->|"1"| S["Apply main's migrations,<br/>then this branch's with --strict"]
+    CI -->|"0"| G["Applied files unchanged,<br/>new ones keep the old code working"]
+    CI -->|"1"| S["Apply main's migrations,<br/>then this branch's with --strict,<br/>schema = db/schema.sql"]
     CI -->|"2"| RB["Roll everything back,<br/>apply again"]
     CI -->|"3"| T["pyright, then pytest"]
-    S & RB & T --> MG["Merge"]
+    G & S & RB & T --> MG["Merge"]
     MG --> RUN["Next daily run or<br/>run_pipeline.sh"]
     RUN --> UP["dbmate up<br/>applies pending files in timestamp order"]
     UP --> DB[("PostgreSQL<br/>schema_migrations records each file")]

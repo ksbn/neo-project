@@ -429,6 +429,7 @@ The schema lives in versioned SQL files in `db/migrations/`. dbmate records appl
 docker compose run --rm migrate status            # what's applied / pending
 docker compose run --rm migrate new add_something # creates db/migrations/<timestamp>_add_something.sql
 docker compose run --rm migrate up                # apply pending migrations
+scripts/schema_dump.sh > db/schema.sql            # after adding one: refresh the schema snapshot, commit it too
 ```
 
 | Migration | Creates |
@@ -444,10 +445,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#5-how-the-data-is-stored) for ho
 
 Each file has a `-- migrate:up` section and a `-- migrate:down` section. Rules:
 
-* Never edit a migration that has already been applied; add a new one.
+* Never edit, rename or delete a migration that is already on `main`; add a new one. Production records only each file's version, so an edit would never reach it. CI enforces this ([scripts/check_migrations.sh](scripts/check_migrations.sh)).
+* Keep the previous version working: a deploy migrates Neon *before* the new code takes traffic (ADR 0011). Add nullable columns or columns with a default, backfill, and drop or rename only in a later release (expand, then contract). CI flags `DROP COLUMN`, `DROP TABLE`, `RENAME`, `ALTER COLUMN ... TYPE`, `SET NOT NULL` and `ADD COLUMN ... NOT NULL` without a default in new files; when one is safe anyway (say, a table nothing reads yet), end its line with `-- safe: <why>`.
+* Commit `db/schema.sql` with the migration (`scripts/schema_dump.sh > db/schema.sql`, which uses a throwaway PostgreSQL 18 and leaves your database alone). Reviewers see the schema the migration really produces, and CI fails if the two disagree.
 * If you change a `NUMERIC` column, update the matching limit in `src/planetary_defense/infrastructure/nasa_dto.py`. A test fails if they drift apart.
-* Prefer changes that don't lock or rewrite the table: add nullable columns, use `CREATE INDEX CONCURRENTLY` (with `-- migrate:up transaction:false`), and add `NOT NULL` via a `CHECK ... NOT VALID` constraint that is validated afterwards.
-* Put only **one** `CONCURRENTLY` statement in a `transaction:false` file. dbmate sends the whole section at once, and Postgres runs multiple statements as a single transaction, which `CONCURRENTLY` rejects. Two indexes means two files.
+* Each migration runs in one transaction, and `-- migrate:up transaction:false` isn't supported (the Neon migrator, `planetary_defense.infrastructure.migrate`, refuses it), so `CREATE INDEX CONCURRENTLY` isn't available. Plain `CREATE INDEX` is fine at this data size. Add `NOT NULL` to an existing column via a `CHECK ... NOT VALID` constraint that a later migration validates.
 * Files are applied in timestamp order, and `DBMATE_STRICT` rejects a file older than one already applied. If that happens after a merge, rename your file to a new timestamp (`migrate new` gives you one).
 
 ### CI
@@ -456,7 +458,7 @@ Each file has a `-- migrate:up` section and a `-- migrate:down` section. Rules:
 
 * **checks**: `uv.lock` matches `pyproject.toml`; ruff, pyright and the OpenAPI lint.
 * **audit**: pip-audit looks up every locked dependency in the vulnerability databases.
-* **migrations**: on a fresh PostgreSQL, it applies the base branch's migrations, then the PR's with `--strict` (fails if the PR adds a migration that sorts before one already on the base branch), then rolls every migration back and applies them again, which checks that each `-- migrate:down` really undoes its `up`.
+* **migrations**: on a PR, first checks that no migration already on the base branch was changed and that new ones don't break the running version ([scripts/check_migrations.sh](scripts/check_migrations.sh)). Then, on a fresh PostgreSQL, it applies the base branch's migrations, then the PR's with `--strict` (fails if the PR adds a migration that sorts before one already on the base branch), compares the resulting schema with `db/schema.sql`, then rolls every migration back and applies them again, which checks that each `-- migrate:down` really undoes its `up`.
 * **tests**: the suite on PostgreSQL, with a coverage floor. `TESTS_REQUIRE_DB=1` makes a missing database a failure, not hundreds of skipped tests.
 * **image**: builds the Dockerfile, starts it and checks it like a deploy ([scripts/smoke_image.sh](scripts/smoke_image.sh): `/livez`, `/readyz`, the login page, `401` from the API, not root), then scans it with Trivy (fails on HIGH or CRITICAL issues that have a fix).
 
