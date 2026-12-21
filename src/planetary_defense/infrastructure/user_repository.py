@@ -4,6 +4,9 @@ An admin adds an email; the person's Google account is bound to that row at thei
 account ID, ``google_sub``, which never changes), so later sign-ins match on the ID, not on the address. The first
 admin (``AUTH_ADMIN_EMAIL``) needs no row in advance: their first sign-in creates it, and every sign-in keeps it
 an active admin, so a deployment can't lock its admin out.
+
+With open sign-up (ADR 0017) a Google account that has no row gets one at its first sign-in, as a user, while the
+table has fewer rows than the limit. Paused accounts stay paused: only an admin can let them back in.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from typing import Any, Final
 
 import psycopg
 
-from planetary_defense.domain.errors import NotFound, ProtectedUser, UserExists
+from planetary_defense.domain.errors import NotFound, ProtectedUser, SignUpFull, UserExists
 from planetary_defense.domain.users import Role, User, email_key
 from planetary_defense.infrastructure.repository import _storage_error
 
@@ -77,12 +80,18 @@ class UserRepository:
 
     # ----------------------------------------------------------- signing in
 
-    def sign_in(self, google_sub: str, email: str, now: datetime) -> User | None:
+    def sign_in(self, google_sub: str, email: str, now: datetime, *, sign_up_limit: int | None = None) -> User | None:
         """The account this Google identity belongs to, with its last sign-in set to ``now``; None if it isn't on
         the allow-list. An inactive account is returned too (the caller refuses it), so it can be told apart.
 
         ``email`` must be normalized and verified by Google. A known account follows its Google address if it
         changes, unless another account already has that address.
+
+        ``sign_up_limit`` (open sign-up, ADR 0017): an account not on the list is added as a user while the table
+        has fewer rows than this; None if another account already has the address.
+
+        Raises:
+            SignUpFull: open sign-up is on and the table already has ``sign_up_limit`` rows.
         """
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
@@ -96,6 +105,8 @@ class UserRepository:
                     cur.execute(f"INSERT INTO users (email, google_sub, role) VALUES (%s, %s, 'admin') "
                                 f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
                     row = cur.fetchone()
+                if row is None and sign_up_limit is not None:
+                    row = self._sign_up(cur, google_sub, email, sign_up_limit)
                 if row is None:
                     return None
                 user = _user(row)
@@ -112,6 +123,21 @@ class UserRepository:
                 return user
         except psycopg.Error as exc:
             raise _storage_error("Signing in", exc) from exc
+
+    @staticmethod
+    def _sign_up(cur: psycopg.Cursor[Any], google_sub: str, email: str, limit: int) -> Sequence[Any] | None:
+        """Add this Google account as a user, unless its address is taken; SignUpFull at the limit."""
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('astraea:users:sign-up'))")  # one sign-up at a time
+        cur.execute("SELECT 1 FROM users WHERE email_key = %s", (email_key(email),))
+        if cur.fetchone() is not None:  # the address belongs to another Google account
+            return None
+        cur.execute("SELECT count(*) FROM users")
+        count = cur.fetchone()
+        if count is not None and count[0] >= limit:
+            raise SignUpFull(f"The list has {count[0]} accounts (AUTH_MAX_USERS {limit})")
+        cur.execute(f"INSERT INTO users (email, google_sub, role) VALUES (%s, %s, 'user') "
+                    f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
+        return cur.fetchone()
 
     # ----------------------------------------------------------- the admin page
 
