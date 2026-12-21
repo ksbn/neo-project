@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
+from planetary_defense.application import metrics
 from planetary_defense.application.ports import AlertStore, AsteroidStore, FeedSource, RunLog
 from planetary_defense.domain.anomaly_rules import Rule, evaluate
 from planetary_defense.domain.errors import NeoError, StorageError
@@ -299,12 +300,30 @@ class AlertRecorder:
             logger.warning("Could not save alerts for %s..%s: %s", report.start, report.end, exc)
             return
         self.alerts.extend(alerts)
+        for severity in {a.severity for a in alerts}:
+            metrics.ALERTS_SCORED.add(sum(a.severity is severity for a in alerts), {"level": severity.name.lower()})
         if alerts:
             by_severity = ", ".join(
                 f"{sum(a.severity is s for a in alerts)} {s.name.lower()}"
                 for s in sorted({a.severity for a in alerts}, reverse=True)
             )
             logger.info("%s..%s: %d alerts (%s)", report.start, report.end, len(alerts), by_severity)
+
+    def run_finished(self, stats: PipelineStats, error: NeoError | None) -> None:
+        pass
+
+
+class MetricsObserver:
+    """Counts what each window wrote, for telemetry (ADR 0009); a no-op until telemetry is installed."""
+
+    def run_started(self, stats: PipelineStats) -> None:
+        pass
+
+    def window_done(self, report: WindowReport) -> None:
+        for change, n in (("inserted", report.upsert.inserted), ("updated", report.upsert.updated),
+                          ("unchanged", report.upsert.unchanged), ("invalid", len(report.invalid))):
+            if n:
+                metrics.PIPELINE_OBJECTS.add(n, {"change": change})
 
     def run_finished(self, stats: PipelineStats, error: NeoError | None) -> None:
         pass

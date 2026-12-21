@@ -326,12 +326,16 @@ Grafana opens on the provisioned **ASTRAEA** dashboard (`observability/grafana/a
 * **Watchlist Analyst:** runs by who decided (agent or rules) and how often the rules stepped in, proposals by
   kind and status, operator decisions.
 * **LLM provider:** requests by outcome (ok, rate-limited, timeout, ...), p95 latency, tokens, agent turns per run.
+* **Data pipeline:** `neo-pipeline` runs by outcome (and why a run failed), new asteroids, and alerts scored by
+  level. The scheduled job sends these only with the repository variable `TELEMETRY_ENABLED=true`.
 * **Logs and traces:** every log line (with a link to its trace) and the recent traces: each request with its
   `db.connect`, SQL queries, NASA/Groq calls, and for an analysis the agent's turns and tool calls.
 
 Our own metrics are `astraea.*` (in Prometheus: `astraea_*`). The NASA key (sent as `api_key` in URLs) is redacted
-from every span, and headers, cookies and passwords are never recorded. `neo-analyst` reports as its own service
-(`astraea-analyst`). Telemetry is off on the Cloud Run deployment until you send it to your own Grafana Cloud
+from every span, and headers, cookies and passwords are never recorded. `neo-analyst` and `neo-pipeline` report as their own services
+(`astraea-analyst`, `astraea-pipeline`), and every process as its own instance, so each short run's counts survive.
+On Cloud Run the log lines are JSON with a `severity` (filter and alert on errors in Cloud Logging) and the
+current `trace_id`; `LOG_FORMAT=json|text` overrides that. Telemetry is off on the Cloud Run deployment until you send it to your own Grafana Cloud
 stack ([docs/deploy.md](docs/deploy.md), step 6); the same dashboard imports there unchanged. Stop the stack with `docker compose --profile observability down` (data is kept in the
 `neo_lgtm_data` volume).
 

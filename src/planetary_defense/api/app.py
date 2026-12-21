@@ -791,7 +791,9 @@ def main() -> None:  # pragma: no cover - starts a server
     def open_connection() -> AbstractContextManager[psycopg.Connection]:
         return pooled(pool)  # reuses connections within a burst of requests; none kept when idle
 
-    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)-8s %(name)s: %(message)s")
+    from planetary_defense.infrastructure import log_format
+
+    log_format.configure("INFO", settings)
     open_orbit_source: OrbitSourceFactory | None = None
     try:
         key = settings.nasa_api_key()
@@ -847,7 +849,9 @@ def main() -> None:  # pragma: no cover - starts a server
         providers = otel.setup(telemetry_config, "astraea-api")
         otel.instrument_app(app, providers)
         atexit.register(otel.shutdown, providers)
+    # log_config=None: uvicorn's own loggers (startup, access lines) go through the root logger set up above, so
+    # they get the same format (JSON on Cloud Run) instead of uvicorn's plain text.
     uvicorn.run(app,
                 host=args.host, port=args.port, proxy_headers=True,
-                forwarded_allow_ips=settings.forwarded_allow_ips())
+                forwarded_allow_ips=settings.forwarded_allow_ips(), log_config=None)
 

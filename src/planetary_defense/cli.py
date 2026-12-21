@@ -35,11 +35,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import date
 from enum import IntEnum
+from typing import Any
 
+from planetary_defense.application import metrics
 from planetary_defense.application.enrich_orbit import OrbitEnricher, warm_orbits, warm_targets
 from planetary_defense.application.ingest_feed import (
     AlertRecorder,
@@ -47,6 +50,7 @@ from planetary_defense.application.ingest_feed import (
     IngestionRunRecorder,
     IngestService,
     LogObserver,
+    MetricsObserver,
     PipelineStats,
     RunObserver,
     SeenAsteroids,
@@ -65,6 +69,7 @@ from planetary_defense.domain.errors import (
     UpstreamRequestError,
 )
 from planetary_defense.infrastructure.db import connect
+from planetary_defense.infrastructure.log_format import configure as configure_log_output
 from planetary_defense.infrastructure.nasa_client import NeoWsClient
 from planetary_defense.infrastructure.repository import (
     AlertRepository,
@@ -208,11 +213,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def configure_logging(level: str) -> None:
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+    configure_log_output(level)
 
 
 def _exit_code_for_failure(exc: WindowFailed, stats: PipelineStats, dry_run: bool) -> ExitCode:
@@ -274,7 +275,64 @@ def main(
     """Run the CLI. The keyword arguments are the seams tests use to inject fakes."""
     args = parse_args(argv)
     configure_logging(args.log_level)
+    providers = None if args.dry_run else _start_telemetry(settings)
+    started = time.monotonic()
+    code: int | None = None
+    try:
+        code = _run(args, settings, open_feed=open_feed, open_store=open_store, open_run_log=open_run_log,
+                    open_alert_store=open_alert_store, open_orbit_cache=open_orbit_cache,
+                    open_orbit_source=open_orbit_source)
+        return code
+    finally:
+        if not args.dry_run:
+            _record_run(code, time.monotonic() - started)
+        if providers is not None:  # a short job: flush everything, the run's own counts included
+            from planetary_defense.infrastructure import telemetry as otel
 
+            otel.shutdown(providers)
+
+
+#: Metric outcome per exit code; any other code is "failed", with the code's name as the reason.
+RUN_OUTCOMES: dict[int, str] = {ExitCode.OK: "ok", ExitCode.PARTIAL: "partial", ExitCode.INTERRUPTED: "interrupted"}
+
+
+def _start_telemetry(settings: Settings | None) -> Any:
+    """Telemetry providers when TELEMETRY_ENABLED is true (ADR 0009), else None. Never stops the run."""
+    try:
+        config = (settings or Settings.load()).telemetry()
+    except ConfigError as exc:  # the run itself reports a broken configuration; telemetry just stays off
+        logger.warning("Telemetry off: %s", exc)
+        return None
+    if config is None:
+        return None
+    from planetary_defense.infrastructure import telemetry as otel
+
+    return otel.setup(config, "astraea-pipeline")
+
+
+def _record_run(code: int | None, seconds: float) -> None:
+    """One run's outcome: ``None`` means it crashed with an unexpected exception."""
+    if code is None:
+        attributes = {"outcome": "crashed"}
+    elif code in RUN_OUTCOMES:
+        attributes = {"outcome": RUN_OUTCOMES[code]}
+    else:
+        attributes = {"outcome": "failed", "reason": ExitCode(code).name.lower()}
+    metrics.PIPELINE_RUNS.add(1, attributes)
+    metrics.PIPELINE_DURATION.record(seconds, {"outcome": attributes["outcome"]})
+
+
+def _run(
+    args: argparse.Namespace,
+    settings: Settings | None,
+    *,
+    open_feed: FeedFactory,
+    open_store: StoreFactory,
+    open_run_log: RunLogFactory,
+    open_alert_store: AlertStoreFactory,
+    open_orbit_cache: OrbitCacheFactory,
+    open_orbit_source: OrbitSourceFactory,
+) -> int:
     stats = PipelineStats()
     try:
         settings = settings or Settings.load()
@@ -291,6 +349,8 @@ def main(
                 observers.append(alert_recorder)
             if run_log is not None:
                 observers.append(IngestionRunRecorder(run_log))
+            if not args.dry_run:
+                observers.append(MetricsObserver())
             seen = SeenAsteroids()
             observers.append(seen)
             service = IngestService(feed, store, observers)

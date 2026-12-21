@@ -310,6 +310,16 @@ class Settings:
             raise ConfigError("TELEMETRY_OTLP_HEADERS would be sent over plain http: use an https:// endpoint")
         return TelemetryConfig(endpoint.rstrip("/"), env.get("TELEMETRY_ENVIRONMENT") or "local", interval, headers)
 
+    def log_format(self) -> Literal["json", "text"]:
+        """How log lines look (LOG_FORMAT): ``json`` (one object per line, with a severity Cloud Logging reads),
+        ``text`` (for people), or unset: ``json`` on Cloud Run (it sets K_SERVICE), ``text`` everywhere else."""
+        raw = (self.env.get("LOG_FORMAT") or "").strip().lower()
+        if raw in ("json", "text"):
+            return "json" if raw == "json" else "text"
+        if raw:
+            raise ConfigError(f"LOG_FORMAT must be json or text, got {raw!r}")
+        return "json" if (self.env.get("K_SERVICE") or "").strip() else "text"
+
     def analyst_enabled(self) -> bool:
         """Whether the daily job runs the Watchlist Analyst after each run (ANALYST_ENABLED, default false)."""
         return (self.env.get("ANALYST_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}

@@ -44,3 +44,16 @@ LOGINS = meter.create_counter(
 MCP_TOOL_CALLS = meter.create_counter(
     "astraea.mcp.tool_calls", unit="{call}",
     description="MCP tool calls by tool and outcome: ok or the error code (ADR 0010)")
+PIPELINE_RUNS = meter.create_counter(
+    "astraea.pipeline.runs", unit="{run}",
+    description="neo-pipeline runs by outcome (ok, partial, failed, interrupted, crashed); failures also by reason "
+                "(the exit code's name). Dry runs aren't counted")
+PIPELINE_DURATION = meter.create_histogram(
+    "astraea.pipeline.duration", unit="s", description="Duration of a neo-pipeline run, by outcome")
+PIPELINE_OBJECTS = meter.create_counter(
+    "astraea.pipeline.objects", unit="{object}",
+    description="Asteroids a pipeline run handled, by change (inserted, updated, unchanged, invalid)")
+ALERTS_SCORED = meter.create_counter(
+    "astraea.pipeline.alerts", unit="{alert}",
+    description="Alerts the anomaly rules saved during pipeline runs, by level (info, watch, warning, critical). "
+                "A pass that is fetched again is scored again, so this counts scorings, not new alerts")
