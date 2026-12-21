@@ -7,7 +7,13 @@ AI agents such as Claude, ChatGPT and Cursor can use all of it through an MCP se
 
 ![The ASTRAEA dashboard: alert levels, recent close approaches, data freshness, the watchlist and the 3D viewport](docs/media/dashboard.png)
 
-<!-- Demo video: add the link here once the 2-minute walkthrough is exported. -->
+
+
+https://github.com/user-attachments/assets/000d7119-1759-40f3-a806-96ce6da9887f
+
+
+
+
 
 ## What it does
 
