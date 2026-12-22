@@ -22,3 +22,4 @@ The contract is changed and linted (`npx @redocly/cli lint openapi.yaml`) before
 | [0015](0015-a-watchlist-per-user.md) | A watchlist per user | Accepted |
 | [0016](0016-agents-per-user.md) | Agents per user | Accepted |
 | [0017](0017-open-sign-up-with-a-limit.md) | Open sign-up with a limit | Accepted |
+| [0018](0018-client-address-and-security-headers.md) | The client's address and security headers | Accepted |

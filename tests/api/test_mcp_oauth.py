@@ -164,6 +164,7 @@ def test_the_consent_page_needs_an_admin_and_cannot_be_framed(http):
     assert "act as you" in page.text and ADMIN in page.text  # it says what the agent could do, and as whom
     assert page.headers["X-Frame-Options"] == "DENY" and "frame-ancestors 'none'" in page.headers[
         "Content-Security-Policy"]
+    assert "Content-Security-Policy-Report-Only" not in page.headers  # the site-wide policy doesn't muddle it
 
 
 def test_any_user_on_the_list_can_connect_agents_for_their_own_watchlist(http):

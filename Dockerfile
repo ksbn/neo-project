@@ -19,7 +19,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     AUTH_REQUIRED=true \
-    FORWARDED_ALLOW_IPS=* \
+    FORWARDED_HOPS=1 \
     PORT=8080
 
 # Debian's security fixes (e.g. openssl) usually land before the official image is rebuilt with them.
@@ -37,5 +37,6 @@ RUN pip install --no-deps . && python -m pip uninstall --yes pip && useradd --cr
 USER astraea
 
 EXPOSE 8080
-# Cloud Run sets PORT; X-Forwarded-For from its front end is trusted for the per-client limits.
+# Cloud Run sets PORT. FORWARDED_HOPS=1: the client is the last X-Forwarded-For entry, the one Cloud Run's
+# front end adds; earlier entries are whatever the client sent (src/planetary_defense/api/edge.py).
 CMD ["sh", "-c", "exec neo-api --host 0.0.0.0 --port \"${PORT}\""]
