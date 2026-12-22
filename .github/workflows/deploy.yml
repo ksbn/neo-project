@@ -13,6 +13,11 @@ name: Deploy
 
 on:
   workflow_call:
+    secrets:  # passed one by one by ci.yml; "Run workflow" reads the repository's own
+      DB_HOST: { required: true }
+      DB_NAME: { required: true }
+      DB_USER: { required: true }
+      DB_PASSWORD: { required: true }
   workflow_dispatch:
 
 permissions:
@@ -115,3 +120,12 @@ jobs:
           echo "### Deployed ${GITHUB_SHA::7} as ${REVISION}" >> "$GITHUB_STEP_SUMMARY"
           echo "Roll back: Cloud Run -> ${SERVICE} -> Revisions -> the previous one -> Manage traffic -> 100%." \
             >> "$GITHUB_STEP_SUMMARY"
+
+      # The revision's own URL was tested before it got traffic; this checks what visitors reach: the custom
+      # domain, its certificate and its mapping. Only with the repository variable PUBLIC_URL (e.g.
+      # https://astrarea.cc). A failure here doesn't move traffic back; it says to look now.
+      - name: Smoke-test the public address
+        if: vars.PUBLIC_URL != ''
+        env:
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+        run: scripts/smoke_url.sh "$PUBLIC_URL"

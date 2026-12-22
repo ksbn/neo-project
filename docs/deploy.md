@@ -219,7 +219,13 @@ run again (existing parts are skipped) and ends by printing three values.
 None of the printed values is a secret. **In GitHub**, Settings → Secrets and variables → Actions → **Variables**,
 add the three printed values as variables with those names, plus `CD_ENABLED` = `true`. (`GCP_REGION` defaults to
 `europe-west1` and `CLOUD_RUN_SERVICE` to `astraea`.) The database secrets are the ones the scheduled job already
-uses.
+uses. Optional: **`PUBLIC_URL`** = your public address (e.g. `https://astrarea.cc`), and each deploy ends by checking
+it the way visitors reach it (domain, certificate, mapping), not only the new revision's own URL.
+
+**Schema drift**: every Monday, `.github/workflows/schema-drift.yml` compares Neon's schema with `db/schema.sql`
+(read-only, with the same database secrets) and fails, showing the difference, if someone changed Neon by hand or a
+migration stopped halfway. By hand: `scripts/schema_dump.sh --live | diff -u db/schema.sql -` with the `DB_*`
+settings in the environment.
 
 **Try it**: Actions → **Deploy** → Run workflow (branch `main`). The run's summary names the new revision.
 

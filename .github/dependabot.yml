@@ -25,3 +25,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  - package-ecosystem: docker-compose  # the local stack: PostgreSQL, dbmate and Grafana, pinned by digest
+    directory: /
+    schedule:
+      interval: weekly

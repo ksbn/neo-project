@@ -1,0 +1,46 @@
+name: Schema drift
+
+# Once a week: does production's schema (Neon) still equal db/schema.sql, the schema the migrations produce? CI
+# checks the migrations against that file on every change; this catches what CI can't see: a change made by hand
+# in the Neon console, or a migration that failed halfway. Read-only: pg_dump in a read-only transaction. A
+# difference fails the run and prints it. Off until the repository variable DEPLOYED is "true", like the schedule.
+
+on:
+  schedule:
+    - cron: "30 6 * * 1"   # Mondays 06:30 UTC, before the first pipeline run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schema-drift
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    if: vars.DEPLOYED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_PORT: "5432"
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DB_SSLMODE: require
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Production's schema equals db/schema.sql
+        run: |
+          scripts/schema_dump.sh --live > "$RUNNER_TEMP/live.sql"
+          if diff -u db/schema.sql "$RUNNER_TEMP/live.sql" > "$RUNNER_TEMP/drift.diff"; then
+            echo "Neon matches db/schema.sql." >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "### Neon differs from db/schema.sql"; echo '```diff'; cat "$RUNNER_TEMP/drift.diff"; echo '```'
+              echo "Find who changed it, then either add a migration that makes the change official or undo it."
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/drift.diff"
+            exit 1
+          fi

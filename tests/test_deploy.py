@@ -164,7 +164,27 @@ def test_ci_tests_the_lock_the_image_and_fails_without_a_database():
 
 def test_dependabot_updates_everything_that_is_pinned():
     ecosystems = {u["package-ecosystem"] for u in yaml.safe_load(read(".github/dependabot.yml"))["updates"]}
-    assert ecosystems == {"uv", "github-actions", "docker"}
+    assert ecosystems == {"uv", "github-actions", "docker", "docker-compose"}
+
+
+def test_the_local_stack_is_pinned_and_matches_ci():
+    compose = yaml.safe_load(read("docker-compose.yml"))["services"]
+    images = {name: service["image"] for name, service in compose.items()}
+    assert all("@sha256:" in image for image in images.values()), images
+    ci = yaml.safe_load(read(".github/workflows/ci.yml"))
+    ci_postgres = ci["jobs"]["tests"]["services"]["postgres"]["image"]
+    assert images["db"] == ci_postgres and images["db"].startswith("postgres:18@")  # local = CI = Neon's major
+    assert images["migrate"] == ci["env"]["DBMATE_IMAGE"]
+
+
+def test_ci_scans_for_secrets_and_deploy_gets_only_the_database_secrets():
+    ci = yaml.safe_load(read(".github/workflows/ci.yml"))
+    checks = ci["jobs"]["checks"]["steps"]
+    assert checks[0]["with"]["fetch-depth"] == 0 and "gitleaks" in checks[1]["name"]
+    assert "--redact" in checks[1]["run"] and "@sha256:" in ci["env"]["GITLEAKS_IMAGE"]
+    assert set(ci["jobs"]["deploy"]["secrets"]) == {"DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"}
+    deploy = yaml.safe_load(read(".github/workflows/deploy.yml"))
+    assert set(deploy[True]["workflow_call"]["secrets"]) == {"DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"}
 
 
 def test_cloud_run_probes_the_process_not_the_database():
