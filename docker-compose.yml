@@ -29,7 +29,7 @@ services:
   #   docker compose run --rm migrate status   # list applied/pending
   #   docker compose run --rm migrate new add_x  # create a new migration file
   migrate:
-    image: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
+    image: ghcr.io/amacneil/dbmate:2.39.0@sha256:cf738768465232029c7f74bf0512f8e7d3a50e074ee59dcdc36843b5916b46a4
     environment:
       # URL-encode DB_PASSWORD in .env if it contains characters like @ : / ?
       DATABASE_URL: "postgres://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?sslmode=disable"
