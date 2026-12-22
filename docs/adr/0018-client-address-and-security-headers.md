@@ -33,12 +33,19 @@ Content-Security-Policy.
   `frame-ancestors 'none'`): `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` (the dashboard frames
   its own 3D view), `Referrer-Policy`, `Permissions-Policy`, HSTS over https (six months to start), and an enforced
   CSP with only what can't break a page (`frame-ancestors 'self'; base-uri 'self'; object-src 'none'`).
-* **The full CSP is report-only for now.** The 3D view loads three.js from jsDelivr through an inline import map;
-  once three.js is served from this site, the full policy is enforced.
+* **The full CSP is report-only at first.** The 3D view loaded three.js from jsDelivr through an inline import map.
+* **Update 22/12/2026: the full CSP is enforced.** three.js 0.170.0, OrbitControls and the planet textures are now
+  served from `web/static/vendor/three-0.170.0/` (unmodified copies: the npm tarball checked against npm's
+  sha512, the textures from the `r170` tag, each byte-for-byte equal to jsDelivr's; `tests/web/test_vendor.py`
+  pins their SHA-256). Every page allows scripts from this site only (`script-src 'self'`). The 3D view keeps its
+  inline import map, allowed by its exact SHA-256 in that page's own policy, computed when the app starts. The
+  API docs load ReDoc from jsDelivr with Subresource Integrity and allow only that page to use it.
 
 ## Consequences
 
 * A made-up `X-Forwarded-For` no longer changes anything: the limit follows the real address.
 * If another proxy is ever put in front of Cloud Run (a load balancer, a CDN), `FORWARDED_HOPS` must go up by one,
   or every visitor shares that proxy's address and one rate limit.
-* Browsers log the report-only CSP's findings in their console; they list what the enforced policy will need.
+* An injected script can't run: inline code needs a matching hash, and other sites' scripts aren't allowed.
+* Changing the 3D page's inline scripts changes their hash; the app computes it at start, so nothing to update.
+* Upgrading three.js means downloading the new release the same way and updating `SOURCES.md` and the test.

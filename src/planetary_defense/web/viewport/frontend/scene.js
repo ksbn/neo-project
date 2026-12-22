@@ -24,7 +24,7 @@ try {
   THREE = await import("three");
   ({ OrbitControls } = await import("three/addons/controls/OrbitControls.js"));
 } catch (error) {
-  showNotice("The 3D view could not load three.js from cdn.jsdelivr.net (offline?). Everything else on the page still works.");
+  showNotice("The 3D view could not load three.js. Everything else on the page still works.");
   throw error;
 }
 

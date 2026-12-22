@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from planetary_defense.api.edge import HSTS, SECURITY_HEADERS, ForwardedFor, forwarded_client, security_headers
+from planetary_defense.api.edge import (
+    CONTENT_SECURITY_POLICY,
+    HSTS,
+    SECURITY_HEADERS,
+    ForwardedFor,
+    forwarded_client,
+    policy_for,
+    security_headers,
+)
 from planetary_defense.api.errors import ApiError, RateLimiter
 from planetary_defense.config import Settings
 from planetary_defense.domain.errors import ConfigError
@@ -137,6 +145,22 @@ def test_every_response_gets_the_security_headers(api):
         for name, value in SECURITY_HEADERS.items():
             assert headers[name] == value, (path, name)
         assert "Strict-Transport-Security" not in headers  # plain http here
+        assert "Content-Security-Policy-Report-Only" not in headers
+        if path != "/viewport.html":  # the viewport adds its inline scripts' hashes (test_dashboard.py)
+            assert headers["Content-Security-Policy"] == CONTENT_SECURITY_POLICY, path
+
+
+def test_the_policy_allows_scripts_from_this_site_only():
+    directives = dict(d.split(" ", 1) for d in CONTENT_SECURITY_POLICY.split("; "))
+    assert directives["script-src"] == "'self'" and directives["default-src"] == "'self'"
+    assert directives["object-src"] == "'none'" and directives["frame-ancestors"] == "'self'"
+    assert "jsdelivr" not in CONTENT_SECURITY_POLICY and "unsafe-eval" not in CONTENT_SECURITY_POLICY
+
+
+def test_a_page_policy_allows_its_inline_scripts_by_hash_and_nothing_else():
+    page = '<script type="importmap">{"imports": {}}</script><script type="application/json">{"x": 1}</script>'
+    script_src = next(d for d in policy_for(page).split("; ") if d.startswith("script-src"))
+    assert script_src.startswith("script-src 'self' 'sha256-") and script_src.count("sha256-") == 1  # not the JSON
 
 
 def test_hsts_only_over_https(seeded):
