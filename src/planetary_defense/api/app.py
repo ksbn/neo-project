@@ -32,7 +32,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 
 from planetary_defense.api import auth as sessions
-from planetary_defense.api.edge import ForwardedFor, security_headers
+from planetary_defense.api.edge import ForwardedFor, policy_for, security_headers
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
 from planetary_defense.api.schemas import (
     AgentListOut,
@@ -77,7 +77,7 @@ from planetary_defense.infrastructure.catalog_repository import ObjectRepository
 from planetary_defense.infrastructure.proposal_repository import ProposalRepository
 from planetary_defense.infrastructure.repository import AsteroidRepository, OrbitRepository
 from planetary_defense.infrastructure.user_repository import UserRepository
-from planetary_defense.web.viewport.bridge import INDEX_HTML, SCENE_JS, TEXTURE_BASE, THREE_VERSION
+from planetary_defense.web.viewport.bridge import page_template, scene_script
 
 logger = logging.getLogger(__name__)
 
@@ -106,14 +106,21 @@ ADMIN_PAGES: Final = frozenset({"/admin.html"})
 REVALIDATE: Final = {"Cache-Control": "no-cache"}
 #: The background video and its poster (web/static/media): large and rarely replaced, so cached for a day.
 MEDIA_CACHE: Final = {"Cache-Control": "public, max-age=86400"}
+#: web/static/vendor: third-party files under a versioned folder, so a URL's content never changes.
+VENDOR_CACHE: Final = {"Cache-Control": "public, max-age=31536000, immutable"}
+#: ReDoc for /api/docs, pinned with Subresource Integrity: the browser refuses it if one byte differs from the
+#: release checked against npm (redoc@2.5.1, bundles/redoc.standalone.js).
+REDOC_URL: Final = "https://cdn.jsdelivr.net/npm/redoc@2.5.1/bundles/redoc.standalone.js"
+REDOC_SRI: Final = "sha384-up2uPEo+8XzxuLXKGY4DOk79DbbRclvlcx22QZ60aPWQf8LW69XJ8BWzLFewC05H"
 
 
 class RevalidatedStaticFiles(StaticFiles):
     def file_response(self, *args: Any, **kwargs: Any) -> Response:
         response = super().file_response(*args, **kwargs)
         scope = kwargs.get("scope") if "scope" in kwargs else (args[2] if len(args) > 2 else {})
-        media = str((scope or {}).get("path", "")).startswith("/media/")
-        response.headers.update(MEDIA_CACHE if media else REVALIDATE)
+        path = str((scope or {}).get("path", ""))
+        response.headers.update(VENDOR_CACHE if path.startswith("/vendor/") else
+                                MEDIA_CACHE if path.startswith("/media/") else REVALIDATE)
         return response
 OrbitSourceFactory = Callable[[], AbstractContextManager[OrbitSource]]
 
@@ -748,26 +755,32 @@ def create_app(
     def contract() -> FileResponse:
         return FileResponse(CONTRACT, media_type="application/yaml")
 
+    docs_page = ('<!doctype html><html><head><meta charset="utf-8"><title>ASTRAEA API</title></head><body>'
+                 '<redoc spec-url="/api/openapi.yaml"></redoc>'
+                 f'<script src="{REDOC_URL}" integrity="{REDOC_SRI}" crossorigin="anonymous"></script>'
+                 "</body></html>")
+    # ReDoc runs its search in a worker made from a blob, and shows its own logo from cdn.redoc.ly (an image).
+    docs_policy = policy_for(script_src="https://cdn.jsdelivr.net blob:", worker_src="'self' blob:",
+                             img_src="https://cdn.redoc.ly")
+
     @app.get("/api/docs", include_in_schema=False)
     def docs() -> HTMLResponse:
-        return HTMLResponse(
-            '<!doctype html><html><head><meta charset="utf-8"><title>ASTRAEA API</title></head><body>'
-            '<redoc spec-url="/api/openapi.yaml"></redoc>'
-            '<script src="https://cdn.jsdelivr.net/npm/redoc@2.5.1/bundles/redoc.standalone.js"></script>'
-            "</body></html>"
-        )
+        return HTMLResponse(docs_page, headers={"Content-Security-Policy": docs_policy})
+
+    # The 3D scene page; web/static/viewport-boot.js loads its geometry from GET /objects/{id}/trajectory. Built
+    # once: its inline scripts (the import map and the boot line) are allowed by their exact hash.
+    viewport_html = page_template().replace("__SCENE_JS__", 'import "./viewport-boot.js";').replace(
+        "__PAYLOAD__", "null")
+    viewport_headers = {**REVALIDATE, "Content-Security-Policy": policy_for(viewport_html)}
+    viewport_js = scene_script()
 
     @app.get("/viewport.html", include_in_schema=False)
     def viewport_page() -> HTMLResponse:
-        """The 3D scene page; web/static/viewport-boot.js loads its geometry from GET /objects/{id}/trajectory."""
-        page = INDEX_HTML.read_text("utf-8").replace("__THREE_VERSION__", THREE_VERSION)
-        page = page.replace("__SCENE_JS__", 'import "./viewport-boot.js";').replace("__PAYLOAD__", "null")
-        return HTMLResponse(page, headers=REVALIDATE)
+        return HTMLResponse(viewport_html, headers=viewport_headers)
 
     @app.get("/viewport-scene.js", include_in_schema=False)
     def viewport_scene() -> Response:
-        return Response(SCENE_JS.read_text("utf-8").replace("__TEXTURE_BASE__", TEXTURE_BASE),
-                        media_type="text/javascript", headers=REVALIDATE)
+        return Response(viewport_js, media_type="text/javascript", headers=REVALIDATE)
 
     if STATIC.is_dir():
         app.mount("/", RevalidatedStaticFiles(directory=STATIC, html=True), name="dashboard")

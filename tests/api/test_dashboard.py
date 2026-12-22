@@ -47,10 +47,42 @@ def test_the_ui_calls_only_operations_in_the_contract():
 def test_the_viewport_page_boots_the_shared_scene(api):
     page = api.client.get("/viewport.html?id=2524522")
     assert page.status_code == 200 and 'import "./viewport-boot.js";' in page.text
-    assert "three@0.170.0" in page.text and "__" not in page.text.split("<body>")[1]  # every placeholder filled
+    assert '"three": "/vendor/three-0.170.0/three.module.min.js"' in page.text and "__" not in page.text
     scene = api.client.get("/viewport-scene.js")
     assert scene.status_code == 200 and scene.headers["content-type"].startswith("text/javascript")
     assert "__TEXTURE_BASE__" not in scene.text and "function buildEarthView" in scene.text
+    assert '"/vendor/three-0.170.0/textures/"' in scene.text
+    assert "jsdelivr" not in page.text + scene.text  # everything from this site (ADR 0018)
+
+
+def test_the_viewport_allows_exactly_its_own_inline_scripts(api):
+    from planetary_defense.api.edge import inline_script_hashes
+
+    page = api.client.get("/viewport.html")
+    policy = page.headers["Content-Security-Policy"]
+    script_src = next(d for d in policy.split("; ") if d.startswith("script-src "))
+    hashes = inline_script_hashes(page.text)
+    assert len(hashes) == 2 and script_src == "script-src 'self' " + " ".join(hashes)  # the import map, the boot
+    assert "unsafe-inline" not in script_src and "jsdelivr" not in policy
+
+
+def test_three_js_and_its_textures_are_served_from_this_site_and_cached(api):
+    for path, kind in (("three.module.min.js", "javascript"), ("addons/controls/OrbitControls.js", "javascript"),
+                       ("textures/earth_atmos_2048.jpg", "image/jpeg"), ("textures/earth_clouds_1024.png", "image/png"),
+                       ("textures/moon_1024.jpg", "image/jpeg")):
+        r = api.client.get(f"/vendor/three-0.170.0/{path}")
+        assert r.status_code == 200 and kind in r.headers["content-type"], path
+        assert r.headers["Cache-Control"] == "public, max-age=31536000, immutable", path
+
+
+def test_the_api_docs_load_redoc_only_with_its_integrity_hash(api):
+    from planetary_defense.api.app import REDOC_SRI, REDOC_URL
+
+    page = api.client.get("/api/docs")
+    assert f'src="{REDOC_URL}" integrity="{REDOC_SRI}" crossorigin="anonymous"' in page.text
+    policy = page.headers["Content-Security-Policy"]
+    assert "script-src 'self' https://cdn.jsdelivr.net blob:" in policy and "unsafe" not in policy.split("style-src")[0]
+    assert "img-src 'self' data: blob: https://cdn.redoc.ly" in policy
 
 
 def test_api_text_never_goes_into_innerHTML():
@@ -104,8 +136,17 @@ def test_the_poster_is_the_background_from_the_first_paint():
 
 
 def test_static_files_and_media_ship_with_the_package():
-    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
-    assert '"planetary_defense.web" = ["static/*", "static/media/*"]' in pyproject
+    import fnmatch
+    import tomllib
+
+    root = Path(__file__).resolve().parents[2]
+    patterns = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"][
+        "planetary_defense.web"]
+    web = root / "src/planetary_defense/web"
+    shipped = [f.relative_to(web).as_posix() for f in (web / "static").rglob("*") if f.is_file()]
+    missing = [f for f in shipped if "__pycache__" not in f
+               and not any(fnmatch.fnmatchcase(f, p) and f.count("/") == p.count("/") for p in patterns)]
+    assert not missing, missing  # every static file, vendor/ included, is in the package
 
 
 def test_media_is_cached_for_a_day_and_streams_with_ranges(tmp_path):

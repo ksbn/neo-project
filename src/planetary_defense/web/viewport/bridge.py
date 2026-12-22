@@ -14,6 +14,7 @@ never close the tag or inject markup.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,9 +25,39 @@ FRONTEND: Final = Path(__file__).parent / "frontend"
 INDEX_HTML: Final = FRONTEND / "index.html"
 SCENE_JS: Final = FRONTEND / "scene.js"
 
-#: three.js from cdn.jsdelivr.net, pinned to an exact release; textures from the same release's repository.
+#: The pinned three.js release. The app serves its own copy (web/static/vendor/three-<version>/, see SOURCES.md
+#: there), so the Content-Security-Policy allows scripts from the site only (ADR 0018).
 THREE_VERSION: Final = "0.170.0"
-TEXTURE_BASE: Final = "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/textures/planets/"
+
+
+@dataclass(frozen=True)
+class ThreeSource:
+    """Where the page loads three.js, its add-ons and the planet textures from."""
+
+    module: str
+    addons: str  # a prefix: three/addons/controls/OrbitControls.js -> {addons}controls/OrbitControls.js
+    textures: str
+
+
+#: The app's own copy, under the static files.
+_VENDOR: Final = f"/vendor/three-{THREE_VERSION}"
+LOCAL: Final = ThreeSource(f"{_VENDOR}/three.module.min.js", f"{_VENDOR}/addons/", f"{_VENDOR}/textures/")
+#: For a standalone HTML file (to_html), which has no server: the same release from cdn.jsdelivr.net.
+CDN: Final = ThreeSource(f"https://cdn.jsdelivr.net/npm/three@{THREE_VERSION}/build/three.module.min.js",
+                         f"https://cdn.jsdelivr.net/npm/three@{THREE_VERSION}/examples/jsm/",
+                         "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/textures/planets/")
+TEXTURE_BASE: Final = LOCAL.textures
+
+
+def page_template(source: ThreeSource = LOCAL) -> str:
+    """index.html with the import map pointing at ``source``; ``__SCENE_JS__`` and ``__PAYLOAD__`` still to fill."""
+    page = INDEX_HTML.read_text(encoding="utf-8")
+    return page.replace("__THREE_MODULE__", source.module).replace("__THREE_ADDONS__", source.addons)
+
+
+def scene_script(source: ThreeSource = LOCAL) -> str:
+    """scene.js with its texture address filled in."""
+    return SCENE_JS.read_text("utf-8").replace("__TEXTURE_BASE__", source.textures)
 
 
 def _json_for_script_tag(obj: Any) -> str:
@@ -38,12 +69,11 @@ def _json_for_script_tag(obj: Any) -> str:
 
 
 def to_html(payload: dict[str, Any]) -> str:
-    """A self-contained page: the template, three.js import map, scene script and payload."""
-    page = INDEX_HTML.read_text(encoding="utf-8")
-    scene = SCENE_JS.read_text("utf-8").replace("__TEXTURE_BASE__", TEXTURE_BASE)
-    page = page.replace("__THREE_VERSION__", THREE_VERSION).replace("__SCENE_JS__", scene)
+    """A self-contained page: the template, three.js import map, scene script and payload. It has no server to
+    load three.js from, so it uses the CDN."""
+    page = page_template(CDN).replace("__SCENE_JS__", scene_script(CDN))
     return page.replace("__PAYLOAD__", _json_for_script_tag(payload))  # last: the payload is never re-scanned
 
 
-__all__ = ["EARTH_RADIUS_KM", "INDEX_HTML", "PAYLOAD_VERSION", "SCENE_JS", "TEXTURE_BASE", "THREE_VERSION",
-           "build_payload", "to_html"]
+__all__ = ["CDN", "EARTH_RADIUS_KM", "INDEX_HTML", "LOCAL", "PAYLOAD_VERSION", "SCENE_JS", "TEXTURE_BASE",
+           "THREE_VERSION", "ThreeSource", "build_payload", "page_template", "scene_script", "to_html"]
