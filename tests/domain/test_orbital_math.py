@@ -12,6 +12,7 @@ from planetary_defense.domain.orbital_math import (
     J2000,
     approach_trajectory,
     date_from_jd,
+    earth_elements,
     earth_position,
     geocentric_position,
     heliocentric_position,
@@ -19,6 +20,7 @@ from planetary_defense.domain.orbital_math import (
     mean_motion,
     orbit_path,
     orbital_period_days,
+    planet_elements,
     solve_kepler,
 )
 from planetary_defense.domain.units import AU_KM, LUNAR_DISTANCE_KM, au_to_ld, km_to_ld
@@ -254,3 +256,21 @@ def test_straight_line_flyby_passes_at_the_miss_distance_at_the_reported_speed()
     per_step = math.dist(t.points_ld[5], t.points_ld[4])
     assert per_step == pytest.approx(9.5 * 86400 / 4 / LUNAR_DISTANCE_KM)  # a quarter day at 9.5 km/s
     assert t.model_miss_ld == pytest.approx(15.65)  # no orbit model: nothing to compare
+
+
+@pytest.mark.parametrize(("planet", "perihelion", "aphelion", "period_days"), [
+    ("mercury", 0.3075, 0.4667, 87.97),
+    ("venus", 0.7184, 0.7282, 224.70),
+    ("mars", 1.3814, 1.6660, 686.98),
+    ("jupiter", 4.9506, 5.4570, 4332.6),
+])
+def test_planet_orbits_have_their_textbook_size_and_period(planet, perihelion, aphelion, period_days):
+    el = planet_elements(planet, J2000)
+    a, e = el.semi_major_axis_au, el.eccentricity
+    assert a * (1 - e) == pytest.approx(perihelion, abs=5e-3)
+    assert a * (1 + e) == pytest.approx(aphelion, abs=5e-3)
+    assert orbital_period_days(a) == pytest.approx(period_days, rel=2e-3)
+
+
+def test_earth_is_one_of_the_planets():
+    assert earth_elements(J2000 + 1000) == planet_elements("earth", J2000 + 1000)

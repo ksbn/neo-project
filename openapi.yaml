@@ -1843,7 +1843,8 @@ components:
     EarthView:
       type: object
       description: The pass around Earth, in lunar distances (Earth at the origin).
-      required: [units, path, closest, closest_index, miss_ld, model_miss_ld, approach_date, window_days, earth_radius_ld]
+      required: [units, path, closest, closest_index, miss_ld, model_miss_ld, approach_date, window_days, earth_radius_ld,
+                 lighting_at, sun_direction, moon, earth_north, earth_greenwich]
       properties:
         units:
           type: string
@@ -1880,10 +1881,47 @@ components:
         earth_radius_ld:
           type: number
           exclusiveMinimum: 0
+        lighting_at:
+          type: string
+          format: date-time
+          description: |
+            The moment the Sun, the Moon and Earth's rotation below are computed for: 12:00 UTC on
+            `approach_date` (NASA gives the day only, so this is right to about 12 hours). ADR 0019.
+        sun_direction:
+          allOf:
+            - $ref: '#/components/schemas/Vec3'
+          description: Unit vector from Earth towards the Sun, for the day and night sides.
+        moon:
+          allOf:
+            - $ref: '#/components/schemas/Vec3'
+          description: The Moon's position, in lunar distances (about 0.3 degrees accurate).
+        earth_north:
+          allOf:
+            - $ref: '#/components/schemas/Vec3'
+          description: Unit vector along Earth's axis towards the North Pole (23.4 degrees from the ecliptic pole).
+        earth_greenwich:
+          allOf:
+            - $ref: '#/components/schemas/Vec3'
+          description: Unit vector from Earth's centre through longitude 0 on the equator, at `lighting_at`.
+    Planet:
+      type: object
+      description: A planet drawn for scale in the Sun view.
+      required: [name, path, position]
+      properties:
+        name:
+          type: string
+          examples: [Mars]
+        path:
+          type: array
+          description: Its orbit, in AU.
+          items:
+            $ref: '#/components/schemas/Vec3'
+        position:
+          $ref: '#/components/schemas/Vec3'
     SunView:
       type: object
       description: Both orbits around the Sun and the bodies' positions on the pass date, in AU.
-      required: [units, asteroid_path, earth_path, asteroid, earth, date, orbit_class]
+      required: [units, asteroid_path, earth_path, asteroid, earth, date, orbit_class, planets]
       properties:
         units:
           type: string
@@ -1905,6 +1943,11 @@ components:
           format: date
         orbit_class:
           type: [string, 'null']
+        planets:
+          type: array
+          description: Mercury, Venus and Mars, plus Jupiter when the asteroid's orbit reaches past 3.5 AU (ADR 0019).
+          items:
+            $ref: '#/components/schemas/Planet'
     Trajectory:
       type: object
       required: [version, neo_reference_id, name, hazardous, pass, approximate, orbit_origin, provenance, default_mode, earth, sun]
