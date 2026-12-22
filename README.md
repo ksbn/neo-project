@@ -1,19 +1,20 @@
 # ASTRAEA
 
+[![CI](https://github.com/ksbn/neo-project/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ksbn/neo-project/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+![Python 3.14](https://img.shields.io/badge/python-3.14-blue.svg)
+![PostgreSQL 18](https://img.shields.io/badge/postgresql-18-blue.svg)
+
 **A planetary-defence control room for near-Earth asteroids.** ASTRAEA collects NASA's open asteroid data
 several times a day, flags the close and dangerous passes, shows them in a dashboard with a 3D view, and lets an
 AI analyst suggest which objects to watch. The analyst only proposes: a person approves every change.
 AI agents such as Claude, ChatGPT and Cursor can use all of it through an MCP server.
 
+**Try it: [astrarea.cc](https://astrarea.cc)** (sign in with a Google account).
+
 ![The ASTRAEA dashboard: alert levels, recent close approaches, data freshness, the watchlist and the 3D viewport](docs/media/dashboard.png)
 
-
-
 https://github.com/user-attachments/assets/000d7119-1759-40f3-a806-96ce6da9887f
-
-
-
-
 
 ## What it does
 
@@ -61,7 +62,9 @@ More diagrams in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 * **Observable.** Traces, metrics and logs over OpenTelemetry, with a ready-made Grafana dashboard
   ([ADR 0009](docs/adr/0009-observability-with-opentelemetry.md)).
 * **Locked down.** Every dependency hash-checked, actions pinned by commit, images scanned with Trivy, secrets in
-  Secret Manager ([ADR 0012](docs/adr/0012-secrets-in-secret-manager.md)).
+  Secret Manager ([ADR 0012](docs/adr/0012-secrets-in-secret-manager.md)), a Content-Security-Policy that allows
+  scripts from the site only, and rate limits keyed on the real client address
+  ([ADR 0018](docs/adr/0018-client-address-and-security-headers.md)).
 
 ## How it was built
 
@@ -75,8 +78,9 @@ how the design grew, from a simple pipeline to a deployed, multi-user app with a
   [CNEOS](https://cneos.jpl.nasa.gov/) and ESA's [NEOCC](https://neo.ssa.esa.int/). ASTRAEA builds on NeoWs, which
   is derived from their work.
 * **Pass dates are days only.** NeoWs gives the day of closest approach, so times are accurate to about 12 hours.
-* **The hosted version is private.** It runs behind Google sign-in with an allow-list. To try it, run it
-  yourself with the steps below.
+* **The hosted version has room for 40 accounts.** Anyone with a Google account can sign up at
+  [astrarea.cc](https://astrarea.cc), up to 5 new accounts a day ([ADR 0017](docs/adr/0017-open-sign-up-with-a-limit.md)).
+  When it's full, run your own copy with the steps below.
 
 ## Tech stack
 
@@ -184,6 +188,16 @@ Later contract changes are recorded as ADRs in [`docs/adr/`](docs/adr/).
 | `GET /api/v1/watchlist` | The watchlist, newest first ([ADR 0002](docs/adr/0002-watchlist-listing-and-watched-flag.md)) |
 | `GET /api/v1/summary` | KPI aggregates ([ADR 0001](docs/adr/0001-summary-endpoint-for-dashboard-kpis.md)) |
 | `GET /api/v1/objects/{id}/trajectory` | 3D geometry of the latest (`pass=latest`) or next predicted (`pass=next`) Earth pass and both orbits; cache-first, NASA on a miss, straight-line fallback ([ADR 0003](docs/adr/0003-trajectory-endpoint-for-the-3d-viewport.md)) |
+| `GET /api/v1/watchlist-proposals` | The Watchlist Analyst's proposals, by `status` ([section 7](#7-watchlist-analyst-proposals-with-human-approval)) |
+| `POST /api/v1/watchlist-proposals/analyze` | Run the analyst now; says who decided and whether the rules stepped in |
+| `POST /api/v1/watchlist-proposals/{id}/approve` | Add the object to the watchlist (or apply an update proposal); optional `Idempotency-Key` |
+| `POST /api/v1/watchlist-proposals/{id}/reject` | Reject a proposal |
+| `GET /api/v1/auth/session`, `POST /api/v1/auth/logout` | Who is signed in; sign out ([ADR 0014](docs/adr/0014-google-sign-in-with-an-allow-list.md)) |
+| `GET /api/v1/agents`, `DELETE /api/v1/agents/{id}` | Your connected AI agents; disconnect one ([ADR 0016](docs/adr/0016-agents-per-user.md)) |
+| `GET`/`POST /api/v1/users`, `PATCH`/`DELETE /api/v1/users/{id}` | Admins only: who may sign in, their role, pause or remove them |
+
+All of them are in [`openapi.yaml`](openapi.yaml), served with ReDoc at `/api/docs`. Outside the contract:
+`/livez` and `/readyz` (health checks), `/api/v1/auth/google` and its callback (the sign-in redirects), and `/mcp` (section 10).
 
 Every error has the same `ErrorResponse` body (`code`, `message`, `details[{field, reason}]`, `request_id`,
 `timestamp`) and `X-Request-ID` header: `400` unreadable request, `404`, `409` already watched, `422` body
@@ -214,7 +228,7 @@ The viewport has two views and a toggle inside it:
 * **Earth-centred:** Earth, the 1 LD ring (the Moon's distance), scale rings, and the asteroid's path 3 days either side of its latest pass. The direction comes from the orbits of the asteroid and Earth; the closest point is drawn at NASA's miss distance, and the legend shows what the orbit model alone predicted (for 2001 KF54: 18.74 LD vs NASA's 18.84 LD).
 * **Sun-centred:** the Sun, Earth's orbit and the asteroid's orbit, with both bodies placed on the pass date.
 
-The orbit is read from the local `orbital_elements` cache; NASA's `/neo/{id}` is called only on a miss, and the result is cached. If NASA has no usable orbit or can't be reached, the viewport shows a clearly labelled straight-line pass at NASA's miss distance and speed instead. Paths and orbits are to scale; the Earth and Sun spheres are enlarged and the legend says by how much. three.js is loaded from cdn.jsdelivr.net (pinned to one release), so the viewport needs internet access; without it, it says so and the rest of the page works.
+The orbit is read from the local `orbital_elements` cache; NASA's `/neo/{id}` is called only on a miss, and the result is cached. If NASA has no usable orbit or can't be reached, the viewport shows a clearly labelled straight-line pass at NASA's miss distance and speed instead. The Sun-centred view is to scale (in astronomical units), with the Earth and Sun spheres enlarged; the legend says by how much. The Earth-centred view compresses distances from Earth on a logarithmic scale, so Earth, the Moon's ring and a pass at 20 LD fit on one screen: directions are true, distances are read from the scale rings, and the legend says so. three.js 0.170.0 and the textures are served by ASTRAEA itself ([`web/static/vendor/`](src/planetary_defense/web/static/vendor/three-0.170.0/SOURCES.md), checked by SHA-256 in the tests), so the viewport needs no CDN.
 
 After each pipeline run, the orbits of that run's asteroids are fetched into the local cache, warning and critical alerts first, up to `--warm-limit` (default 100; fresh cached orbits cost no NASA call; `--no-warm-orbits` turns this off). Each orbit comes with NASA's list of Earth approaches (1900–2200), which feeds the Upcoming Approaches panel. To cover data loaded earlier, re-run its date range once, e.g. `scripts/run_pipeline.sh --start 2026-10-20 --end 2026-11-22 --warm-limit 250` (about 1.5 minutes for 200 asteroids).
 
@@ -299,10 +313,12 @@ and trace: the same pass is never sent to the agent again (a re-run on unchanged
 calls), and you can still **Approve anyway** or **Reject**. Exit codes: 0 done, 1 configuration, 4 data
 unreadable; the daily job never fails because of the analyst.
 
-### 8. Private deployment (Cloud Run + Neon + GitHub Actions)
+### 8. Deployment (Cloud Run + Neon + GitHub Actions)
 
-The dashboard and API run on Google Cloud Run behind sign-in with Google for an allow-list of users, managed by admins on the Users page ([ADR 0014](docs/adr/0014-google-sign-in-with-an-allow-list.md)),
-the data in Neon, and the pipeline plus the Watchlist Analyst on a GitHub Actions schedule. Step by step,
+The dashboard and API run on Google Cloud Run behind sign-in with Google, with your own domain. Who gets in is
+your choice: an allow-list that admins manage on the Users page ([ADR 0014](docs/adr/0014-google-sign-in-with-an-allow-list.md)),
+or open sign-up with a cap on accounts and on new accounts per day ([ADR 0017](docs/adr/0017-open-sign-up-with-a-limit.md)).
+The data is in Neon, and the pipeline plus the Watchlist Analyst on a GitHub Actions schedule. Step by step,
 including what to create in each console: **[docs/deploy.md](docs/deploy.md)**. The pieces: `Dockerfile`,
 `scripts/deploy_cloud_run.sh` (settings in the git-ignored `deploy/cloudrun.env.yaml`),
 `scripts/copy_db_to_neon.sh`, `.github/workflows/scheduled-run.yml`, and `neo-api --new-session-secret` for the sign-in.
@@ -339,9 +355,10 @@ Our own metrics are `astraea.*` (in Prometheus: `astraea_*`). The NASA key (sent
 from every span, and headers, cookies and passwords are never recorded. `neo-analyst` and `neo-pipeline` report as their own services
 (`astraea-analyst`, `astraea-pipeline`), and every process as its own instance, so each short run's counts survive.
 On Cloud Run the log lines are JSON with a `severity` (filter and alert on errors in Cloud Logging) and the
-current `trace_id`; `LOG_FORMAT=json|text` overrides that. Telemetry is off on the Cloud Run deployment until you send it to your own Grafana Cloud
-stack ([docs/deploy.md](docs/deploy.md), step 6); the same dashboard imports there unchanged. Stop the stack with `docker compose --profile observability down` (data is kept in the
-`neo_lgtm_data` volume).
+current `trace_id`; `LOG_FORMAT=json|text` overrides that. A deployment sends its telemetry to your own Grafana
+Cloud stack once you configure it ([docs/deploy.md](docs/deploy.md), section 6, which also lists four ready-made
+alerts); the same dashboard imports there unchanged. Stop the local stack with
+`docker compose --profile observability down` (data is kept in the `neo_lgtm_data` volume).
 
 ### 10. MCP: ASTRAEA for LLM agents (Claude, ChatGPT, Cursor, ...)
 
@@ -448,6 +465,16 @@ scripts/schema_dump.sh > db/schema.sql            # after adding one: refresh th
 | `20261122140000_create_orbital_elements` | `orbital_elements`: cached orbits from `/neo/{id}` (any NEO, no foreign key) |
 | `20261122140100_create_anomaly_alerts` | `anomaly_alerts`: alerts per close approach and rule, scored at ingest |
 | `20261122200000_create_orbit_approaches` | `orbit_approaches`: NASA's Earth approaches (past and predicted) for each cached orbit, replaced with the orbit; `orbital_elements.approaches_known` |
+| `20261122210000_create_watchlist` | `watchlist`: the objects you follow, with priority, alert threshold, note and tags |
+| `20261128120000_create_watchlist_proposals` | `watchlist_proposals`: the analyst's proposals and your decisions ([ADR 0004](docs/adr/0004-watchlist-analyst-proposals.md)) |
+| `20261129120000_add_agent_fields_to_watchlist_proposals` | The `agent` source, the agent's suggested priority and alert threshold, and its steps (`trace`) ([ADR 0005](docs/adr/0005-watchlist-analyst-investigation-agent.md)) |
+| `20261129150000_add_dismissed_status_to_watchlist_proposals` | The `dismissed` status for objects the agent decided against ([ADR 0006](docs/adr/0006-scheduled-watchlist-analyst-and-dismissed-proposals.md)) |
+| `20261202120000_add_update_kind_to_watchlist_proposals` | *Update* proposals for objects already watched ([ADR 0008](docs/adr/0008-watchlist-update-proposals.md)) |
+| `20261212120000_create_mcp_oauth_tables` | `mcp_oauth_clients`, `mcp_oauth_grants`: agents connected with OAuth ([ADR 0013](docs/adr/0013-oauth-for-the-mcp-endpoint.md)) |
+| `20261215120000_create_users` | `users`: who may sign in, and their role ([ADR 0014](docs/adr/0014-google-sign-in-with-an-allow-list.md)) |
+| `20261216180000_add_email_key_to_users` | `users.email_key`: one account per Gmail address, however it's written |
+| `20261217120000_add_user_to_watchlist_and_proposals` | A watchlist and proposals per user ([ADR 0015](docs/adr/0015-a-watchlist-per-user.md)) |
+| `20261222120000_add_signed_up_to_users` | `users.signed_up_at`: the daily cap on new accounts ([ADR 0017](docs/adr/0017-open-sign-up-with-a-limit.md)) |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#5-how-the-data-is-stored) for how they are written.
 
@@ -474,3 +501,10 @@ Each file has a `-- migrate:up` section and a `-- migrate:down` section. Rules:
 Everything is pinned: Python packages in `uv.lock` (the image installs the same hash-checked versions), actions by commit SHA, images by digest (in `docker-compose.yml` too, where PostgreSQL is 18, like Neon). [Dependabot](.github/dependabot.yml) opens weekly update PRs, and CI tests each one. The deploy gets only the database secrets it needs, and a weekly job ([schema-drift.yml](.github/workflows/schema-drift.yml)) checks that Neon's schema still equals `db/schema.sql`.
 
 `/livez` (the process answers) and `/readyz` (it reaches the database) are open without a session and answer only `{"status": ...}`. Cloud Run's startup and liveness probes use `/livez`, so a suspended Neon never restarts the container.
+
+## Licence
+
+[MIT](LICENSE). three.js and the Earth and Moon textures in [`web/static/vendor/`](src/planetary_defense/web/static/vendor/three-0.170.0/)
+are unmodified copies from the three.js project (release r170), which publishes them under its own MIT licence
+(the `LICENSE` next to them; sources and checksums in `SOURCES.md`). Asteroid data
+comes from [NASA's NeoWs API](https://api.nasa.gov).
