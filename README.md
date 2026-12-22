@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/000d7119-1759-40f3-a806-96ce6da9887f
 | **Asks you** | Nothing reaches your watchlist until you approve it. If the model fails, the rules take over, and the answer says so |
 | **Talks to agents** | An MCP server with 10 tools, so you can ask your own AI assistant "what's close this month?" or "go through the proposals with me" |
 
-![The 3D viewport: asteroid (2019 XF2) passing Earth at 3.09 lunar distances, with its orbital telemetry](docs/media/viewport.png)
+![The 3D viewport: asteroid (2019 XF2) passing Earth at 3.09 lunar distances, with Earth, the Moon and the sunlight as they were on the pass date, and its orbital telemetry](docs/media/viewport.png)
 
 ## How it fits together
 
@@ -225,8 +225,8 @@ keyboard shortcuts (`/` `j` `k` `Enter` `w` `x` `[` `]` `1`–`6` `0` `Esc` `?`)
 
 The viewport has two views and a toggle inside it:
 
-* **Earth-centred:** Earth, the 1 LD ring (the Moon's distance), scale rings, and the asteroid's path 3 days either side of its latest pass. The direction comes from the orbits of the asteroid and Earth; the closest point is drawn at NASA's miss distance, and the legend shows what the orbit model alone predicted (for 2001 KF54: 18.74 LD vs NASA's 18.84 LD).
-* **Sun-centred:** the Sun, Earth's orbit and the asteroid's orbit, with both bodies placed on the pass date.
+* **Earth-centred:** Earth, the 1 LD ring (the Moon's distance), scale rings, and the asteroid's path 3 days either side of its latest pass. The direction comes from the orbits of the asteroid and Earth; the closest point is drawn at NASA's miss distance, and the legend shows what the orbit model alone predicted (for 2001 KF54: 18.74 LD vs NASA's 18.84 LD). The sky is real for 12:00 UTC on the pass date ([ADR 0019](docs/adr/0019-a-realistic-sky-in-the-3d-viewport.md)): sunlight from the Sun's true direction, with city lights on the night side and the glint on the oceans; Earth tilted on its axis and turned as it was; the Moon where it was, in its real phase.
+* **Sun-centred:** lit by the Sun: Earth's orbit and the asteroid's, both bodies placed on the pass date, and Mercury, Venus and Mars (and Jupiter when the asteroid goes that far) for scale. The asteroid's orbit is dimmer where it dips below the plane of Earth's orbit.
 
 The orbit is read from the local `orbital_elements` cache; NASA's `/neo/{id}` is called only on a miss, and the result is cached. If NASA has no usable orbit or can't be reached, the viewport shows a clearly labelled straight-line pass at NASA's miss distance and speed instead. The Sun-centred view is to scale (in astronomical units), with the Earth and Sun spheres enlarged; the legend says by how much. The Earth-centred view compresses distances from Earth on a logarithmic scale, so Earth, the Moon's ring and a pass at 20 LD fit on one screen: directions are true, distances are read from the scale rings, and the legend says so. three.js 0.170.0 and the textures are served by ASTRAEA itself ([`web/static/vendor/`](src/planetary_defense/web/static/vendor/three-0.170.0/SOURCES.md), checked by SHA-256 in the tests), so the viewport needs no CDN.
 

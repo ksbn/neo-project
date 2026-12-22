@@ -280,6 +280,17 @@ class EarthViewOut(_Out):
     approach_date: date
     window_days: int
     earth_radius_ld: float
+    lighting_at: datetime
+    sun_direction: Vec3
+    moon: Vec3
+    earth_north: Vec3
+    earth_greenwich: Vec3
+
+
+class PlanetOut(_Out):
+    name: str
+    path: list[Vec3]
+    position: Vec3
 
 
 class SunViewOut(_Out):
@@ -290,6 +301,7 @@ class SunViewOut(_Out):
     earth: Vec3
     date: date
     orbit_class: str | None
+    planets: list[PlanetOut]
 
 
 class TrajectoryOut(_Out):

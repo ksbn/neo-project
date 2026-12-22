@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
@@ -54,6 +55,30 @@ def test_sun_view_payload_has_both_orbits_and_positions_on_the_pass_date():
     assert 0.98 < math.dist(sun["earth"], (0, 0, 0)) < 1.02
     # On the pass date the asteroid is ~15.65 LD from Earth: close together in AU terms.
     assert math.dist(sun["asteroid"], sun["earth"]) == pytest.approx(MISS_LD / 389, abs=0.002)
+
+
+def test_the_earth_view_says_where_the_sun_and_moon_were_and_how_earth_was_turned_at_noon_on_the_pass_date():
+    earth = payload()["earth"]
+    assert earth["lighting_at"] == "2026-11-02T12:00:00Z"
+    for key in ("sun_direction", "earth_north", "earth_greenwich"):
+        assert math.dist(earth[key], (0, 0, 0)) == pytest.approx(1.0, abs=1e-4)
+    assert 0.92 < math.dist(earth["moon"], (0, 0, 0)) < 1.07
+    # In early November the Sun is in Libra, about 220 degrees along the ecliptic (J2000).
+    sun = earth["sun_direction"]
+    assert math.degrees(math.atan2(sun[1], sun[0])) % 360 == pytest.approx(220, abs=1.5)
+
+
+def test_the_sun_view_has_the_inner_planets_and_jupiter_only_for_orbits_that_reach_it():
+    planets = payload()["sun"]["planets"]
+    assert [p["name"] for p in planets] == ["Mercury", "Venus", "Mars"]  # Zoozve stays inside 1 AU
+    assert all(len(p["path"]) == 121 for p in planets)
+    mars = planets[2]
+    assert 1.38 < math.dist(mars["position"], (0, 0, 0)) < 1.67
+    orbit = zoozve_orbit()
+    stretched = replace(orbit, elements=replace(orbit.elements, semi_major_axis_au=2.6, eccentricity=0.5))  # Q 3.9 AU
+    far = OrbitLookup(stretched, LOOKUP.fetched_at, OrbitOrigin.CACHE)
+    sun = build_payload(name="far", hazardous=False, provenance="", trajectory=None, sun=sun_view_from(far, PASS))
+    assert [p["name"] for p in sun["sun"]["planets"]][-1] == "Jupiter"
 
 
 def test_without_a_recorded_pass_only_the_sun_view_is_offered():
