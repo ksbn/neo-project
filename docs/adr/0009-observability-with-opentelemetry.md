@@ -45,6 +45,18 @@ the Watchlist Analyst falls back to the rules, or how Groq behaves (latency, rat
   current `trace_id`/`span_id` (`infrastructure/log_format.py`), so Cloud Logging can filter by severity; plain text
   had none. Text stays the default elsewhere; `LOG_FORMAT` overrides.
 
+## Update (22/12/2026)
+
+* **Gauges for the state of the system** (`application/metrics.py`): `astraea.data.last_success_timestamp`,
+  `astraea.users` (by state), `astraea.proposals.pending`, `astraea.watchlist.entries`, read in one query
+  (`read_system_state`). The pipeline and the analyst report them at their final flush, the API while it has
+  traffic (at most every 5 minutes; Neon bills for the time it's awake, so an idle API never wakes it).
+* **A time, not an age:** jobs export once and the API rarely, and an age is right only at the moment it's read.
+  Grafana computes the age as `time() - max(max_over_time(...[1d]))`, which stays correct between reports, and
+  a day with no report at all shows as no data, which the alert treats as firing.
+* **The API process:** `process.memory.usage` (resident memory, from `/proc`, so Linux only) and `process.cpu.time`.
+  No new dependency (psutil); Cloud Run's own metrics still cover the container.
+
 ## Consequences
 
 * With telemetry off the cost is a few no-op calls. With it on, export is batched in background threads; if the

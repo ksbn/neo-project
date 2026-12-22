@@ -884,6 +884,14 @@ def main() -> None:  # pragma: no cover - starts a server
 
         providers = otel.setup(telemetry_config, "astraea-api")
         otel.instrument_app(app, providers)
+        system = otel.watch_system(open_connection, idle_aware=True)  # never wakes the database by itself
+        telemetry.watch_process()
+
+        @app.middleware("http")
+        async def note_traffic(request: Request, call_next: Callable[[Request], Any]) -> Response:
+            system.busy()
+            return await call_next(request)
+
         atexit.register(otel.shutdown, providers)
     try:
         hops = settings.forwarded_hops()

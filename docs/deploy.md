@@ -144,6 +144,22 @@ schedule can send theirs to your own Grafana Cloud stack instead (free tier: 10k
 5. **The dashboard:** Grafana Cloud → **Dashboards → New → Import** → upload `observability/grafana/astraea.json`.
    It picks the stack's `grafanacloud-…-prom`, `-logs` and `-traces` data sources by name; the selectors at the
    top switch them if needed.
+6. **Alerts:** first check the email address of the `grafana-default-email` contact point (**Alerting → Contact
+   points**). Then **Alerting → Alert rules → New alert rule**, once per row below: the `grafanacloud-…-prom` data
+   source, the query, threshold "is above" the value given (the queries already compare, so "above 0"), folder
+   `ASTRAEA`, evaluation group `astraea-1m` (every 1 minute) or `astraea-15m` (every 15 minutes).
+
+   | Alert | Query | Group, pending | No data |
+   |---|---|---|---|
+   | Server errors over 5% | `sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api",http_response_status_code=~"5.."}[10m])) / sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) > 0.05 and sum(increase(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) >= 20` | 1m, 5m | Normal |
+   | Slow pages (p95 over 2 s) | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="astraea/astraea-api",http_route!~".*/analyze\|/mcp.*"}[10m]))) > 2` | 1m, 10m | Normal |
+   | Analyst falling back to rules | `sum(last_over_time(astraea_analysis_runs_total{fallback="true"}[1d])) / sum(last_over_time(astraea_analysis_runs_total[1d])) > 0.5` | 15m, 0s | Normal |
+   | Data older than 16 hours | `time() - max(max_over_time(astraea_data_last_success_timestamp_seconds[1d])) > 57600` | 15m, 0s | **Alerting** |
+
+   The last one is the one that matters most: the scheduled job runs three times a day, so 16 hours means at least
+   two runs failed or never started (GitHub also switches schedules off after 60 days without a commit). Its "No
+   data" is **Alerting** on purpose: no report from any job or the API for a day is itself the problem. The
+   other three stay quiet without traffic.
 
 The headers are only accepted with an `https://` endpoint (or `localhost`), so the token can't leave unencrypted.
 To switch telemetry off again, set `TELEMETRY_ENABLED` back to `"false"` and redeploy (and the variable to `false`).

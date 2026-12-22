@@ -7,7 +7,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 3,
+  "version": 4,
   "editable": true,
   "refresh": "10s",
   "time": {
@@ -18,6 +18,376 @@
   "panels": [
     {
       "type": "row",
+      "title": "System state: data freshness, accounts, the API process",
+      "id": 42,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Data age",
+      "id": 43,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "Time since the last successful pipeline run finished, from astraea_data_last_success_timestamp_seconds (reported by the scheduled jobs and the API). The job runs three times a day: amber after 16 h means a run was missed, red after 30 h means the data is a day behind. No value: nothing has reported in a day, which is a problem in itself.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "time() - max(max_over_time(astraea_data_last_success_timestamp_seconds[1d]))",
+          "legendFormat": "",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 57600
+              },
+              {
+                "color": "red",
+                "value": 108000
+              }
+            ]
+          },
+          "noValue": "no report in 1 day"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Active accounts",
+      "id": 44,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "Active accounts, as last reported. Open sign-up stops at AUTH_MAX_USERS (40 on Cloud Run).",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max(last_over_time(astraea_users{state=\"active\"}[1d]))",
+          "legendFormat": "",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 35
+              },
+              {
+                "color": "red",
+                "value": 40
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Proposals waiting",
+      "id": 45,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "Watchlist proposals no one has approved or rejected yet, as last reported.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max(last_over_time(astraea_proposals_pending[1d]))",
+          "legendFormat": "",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 20
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Watchlist entries",
+      "id": 46,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "Objects on all users' watchlists together, as last reported.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max(last_over_time(astraea_watchlist_entries[1d]))",
+          "legendFormat": "",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "API memory",
+      "id": 47,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "Resident memory of the API process on each instance (process.memory.usage, Linux only). Cloud Run stops an instance that goes over its 512 MiB limit; the red line is that limit.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max by (instance) (process_memory_usage_bytes{job=\"astraea/astraea-api\"})",
+          "legendFormat": "instance {{instance}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "max": 536870912,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 536870912
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "API CPU",
+      "id": 48,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "description": "CPU the API process used, in cores (1 = one full core; Cloud Run gives it 1), by mode.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "sum by (cpu_mode) (rate(process_cpu_time_seconds_total{job=\"astraea/astraea-api\"}[$__rate_interval]))",
+          "legendFormat": "{{cpu_mode}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "row",
       "title": "API: traffic and latency",
       "id": 1,
       "collapsed": false,
@@ -25,7 +395,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 13
       }
     },
     {
@@ -41,7 +411,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 1
+        "y": 14
       },
       "targets": [
         {
@@ -98,7 +468,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 1
+        "y": 14
       },
       "targets": [
         {
@@ -158,7 +528,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 1
+        "y": 14
       },
       "targets": [
         {
@@ -215,7 +585,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 1
+        "y": 14
       },
       "targets": [
         {
@@ -275,7 +645,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 5
+        "y": 18
       },
       "targets": [
         {
@@ -327,7 +697,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 5
+        "y": 18
       },
       "targets": [
         {
@@ -379,7 +749,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 13
+        "y": 26
       },
       "targets": [
         {
@@ -431,7 +801,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 13
+        "y": 26
       },
       "targets": [
         {
@@ -479,7 +849,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 21
+        "y": 34
       }
     },
     {
@@ -495,7 +865,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 22
+        "y": 35
       },
       "targets": [
         {
@@ -551,7 +921,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 22
+        "y": 35
       },
       "targets": [
         {
@@ -611,7 +981,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 22
+        "y": 35
       },
       "targets": [
         {
@@ -667,7 +1037,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 22
+        "y": 35
       },
       "targets": [
         {
@@ -723,7 +1093,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 26
+        "y": 39
       },
       "targets": [
         {
@@ -775,7 +1145,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 26
+        "y": 39
       },
       "targets": [
         {
@@ -827,7 +1197,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 26
+        "y": 39
       },
       "targets": [
         {
@@ -875,7 +1245,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 47
       }
     },
     {
@@ -891,7 +1261,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 35
+        "y": 48
       },
       "targets": [
         {
@@ -947,7 +1317,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 35
+        "y": 48
       },
       "targets": [
         {
@@ -1007,7 +1377,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 35
+        "y": 48
       },
       "targets": [
         {
@@ -1064,7 +1434,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 35
+        "y": 48
       },
       "targets": [
         {
@@ -1121,7 +1491,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 39
+        "y": 52
       },
       "targets": [
         {
@@ -1173,7 +1543,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 39
+        "y": 52
       },
       "targets": [
         {
@@ -1221,7 +1591,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 60
       }
     },
     {
@@ -1237,7 +1607,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 48
+        "y": 61
       },
       "targets": [
         {
@@ -1293,7 +1663,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 48
+        "y": 61
       },
       "targets": [
         {
@@ -1349,7 +1719,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 48
+        "y": 61
       },
       "targets": [
         {
@@ -1405,7 +1775,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 48
+        "y": 61
       },
       "targets": [
         {
@@ -1465,7 +1835,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 65
       },
       "targets": [
         {
@@ -1517,7 +1887,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 65
       },
       "targets": [
         {
@@ -1565,7 +1935,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 73
       }
     },
     {
@@ -1581,7 +1951,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 61
+        "y": 74
       },
       "targets": [
         {
@@ -1637,7 +2007,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 61
+        "y": 74
       },
       "targets": [
         {
@@ -1693,7 +2063,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 61
+        "y": 74
       },
       "targets": [
         {
@@ -1749,7 +2119,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 61
+        "y": 74
       },
       "targets": [
         {
@@ -1805,7 +2175,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 65
+        "y": 78
       },
       "targets": [
         {
@@ -1857,7 +2227,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 65
+        "y": 78
       },
       "targets": [
         {
@@ -1905,7 +2275,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 73
+        "y": 86
       }
     },
     {
@@ -1920,7 +2290,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 74
+        "y": 87
       },
       "targets": [
         {
@@ -1951,7 +2321,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 84
+        "y": 97
       },
       "targets": [
         {

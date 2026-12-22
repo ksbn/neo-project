@@ -32,6 +32,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from planetary_defense.application.metrics import SystemState
 from planetary_defense.domain.errors import StorageError
 from planetary_defense.domain.models import (
     AnomalyAlert,
@@ -388,6 +389,27 @@ class IngestionRunRepository:
             raise _storage_error("Reading pipeline status", exc) from exc
         last_run = IngestionRun(**{**row, "status": RunStatus(row["status"])}) if row else None
         return PipelineStatus(last_run=last_run, last_success_at=success["at"] if success else None)
+
+
+SYSTEM_STATE_SQL: Final = """
+SELECT (SELECT MAX(finished_at) FROM ingestion_runs WHERE status = 'success') AS last_success_at,
+       (SELECT COUNT(*) FROM users WHERE active) AS active_users,
+       (SELECT COUNT(*) FROM users WHERE NOT active) AS inactive_users,
+       (SELECT COUNT(*) FROM watchlist_proposals WHERE status = 'pending') AS pending_proposals,
+       (SELECT COUNT(*) FROM watchlist) AS watchlist_entries
+"""
+
+
+def read_system_state(conn: psycopg.Connection) -> SystemState:
+    """The figures behind the system gauges (:class:`application.metrics.SystemGauges`), in one read."""
+    try:
+        with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(SYSTEM_STATE_SQL)
+            row = cur.fetchone()
+    except psycopg.Error as exc:
+        raise _storage_error("Reading the system state", exc) from exc
+    assert row is not None
+    return SystemState(**row)
 
 
 # --------------------------------------------------------------------------- #

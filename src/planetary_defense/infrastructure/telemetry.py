@@ -3,7 +3,8 @@
 Used by the entry points (``neo-api``, ``neo-analyst``) when ``TELEMETRY_ENABLED`` is true; needs the optional
 ``telemetry`` extra. :func:`build` creates the three providers (tests pass in-memory exporters), :func:`install`
 makes them global and instruments ``requests`` and ``psycopg``, :func:`instrument_app` adds FastAPI, and
-:func:`shutdown` flushes everything (important for short-lived jobs).
+:func:`shutdown` flushes everything (important for short-lived jobs). :func:`watch_system` adds the gauges for
+the state of the system (data freshness, users, pending proposals).
 
 Nothing secret leaves the process: NASA puts its key in the ``api_key`` query parameter, which the
 instrumentation's own redaction doesn't cover, so :func:`redact` rewrites the URL attributes of every outgoing
@@ -16,9 +17,12 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final
 
+from planetary_defense.application import metrics
 from planetary_defense.config import TelemetryConfig
 
 logger = logging.getLogger(__name__)
@@ -155,6 +159,20 @@ def shutdown(providers: Providers) -> None:
             provider.shutdown()
         except Exception as exc:  # noqa: BLE001 - shutting down must never fail the app
             logger.warning("Telemetry shutdown: %s", exc)
+
+
+def watch_system(open_connection: Callable[[], AbstractContextManager[Any]], *,
+                 idle_aware: bool = False) -> metrics.SystemGauges:
+    """Report the system state gauges from this process, read through ``open_connection`` when metrics export."""
+    from planetary_defense.infrastructure.repository import read_system_state
+
+    def read() -> metrics.SystemState:
+        with open_connection() as conn:
+            return read_system_state(conn)
+
+    gauges = metrics.SystemGauges(read, idle_aware=idle_aware)
+    metrics.watch_system(gauges)
+    return gauges
 
 
 def setup(config: TelemetryConfig, service_name: str) -> Providers:

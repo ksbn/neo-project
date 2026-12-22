@@ -214,8 +214,11 @@ def main(
         providers = None
         if telemetry_config is not None:  # ADR 0009; a short job, so everything is flushed below
             from planetary_defense.infrastructure import telemetry as otel
+            from planetary_defense.infrastructure.db import connect
 
             providers = otel.setup(telemetry_config, "astraea-analyst")
+            db = settings.db()  # the gauges, read at the final flush: the proposals this run left pending
+            otel.watch_system(lambda: connect(db, connect_timeout=5, application_name="neo-analyst"))
         outcomes: list[tuple[str | None, AnalysisOutcome]] = []
         try:
             chat, missing = (None, "--rules-only") if args.rules_only else make_chat(settings)
