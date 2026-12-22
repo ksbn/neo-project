@@ -9,7 +9,8 @@ import psycopg
 
 from planetary_defense.application.metrics import SystemGauges, SystemState
 
-STATE = SystemState(last_success_at=datetime(2026, 12, 22, 7, tzinfo=UTC), active_users=3, inactive_users=1,
+LAST_OK = datetime(2026, 12, 22, 7, tzinfo=UTC)
+STATE = SystemState(last_success_at=LAST_OK, active_users=3, inactive_users=1,
                     pending_proposals=2, watchlist_entries=5)
 
 

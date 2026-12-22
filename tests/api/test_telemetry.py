@@ -29,7 +29,7 @@ from planetary_defense.infrastructure import telemetry as otel
 from planetary_defense.infrastructure.llm import HttpLlmClient
 from planetary_defense.infrastructure.repository import AsteroidRepository, read_system_state
 
-from ..application.test_system_gauges import STATE
+from ..application.test_system_gauges import LAST_OK, STATE
 from ..fakes import InMemoryStore
 from ..test_cli import ENV, FEED, run, week_feed
 from .conftest import NEAR, TODAY
@@ -359,7 +359,7 @@ def test_all_three_signals_reach_the_collector_with_the_authorization_header():
 def test_the_system_state_is_exported_as_gauges(otel_c):
     metrics.watch_system(SystemGauges(lambda: STATE))
     try:
-        assert otel_c.metric("astraea.data.last_success_timestamp") == {(): STATE.last_success_at.timestamp()}
+        assert otel_c.metric("astraea.data.last_success_timestamp") == {(): LAST_OK.timestamp()}
         assert otel_c.metric("astraea.users") == {(("state", "active"),): 3, (("state", "inactive"),): 1}
         assert otel_c.metric("astraea.proposals.pending") == {(): 2}
         assert otel_c.metric("astraea.watchlist.entries") == {(): 5}
