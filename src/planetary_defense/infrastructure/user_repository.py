@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import psycopg
 
-from planetary_defense.domain.errors import NotFound, ProtectedUser, SignUpFull, UserExists
+from planetary_defense.domain.errors import NotFound, ProtectedUser, SignUpFull, SignUpsToday, UserExists
 from planetary_defense.domain.users import Role, User, email_key
 from planetary_defense.infrastructure.repository import _storage_error
 
@@ -80,7 +80,8 @@ class UserRepository:
 
     # ----------------------------------------------------------- signing in
 
-    def sign_in(self, google_sub: str, email: str, now: datetime, *, sign_up_limit: int | None = None) -> User | None:
+    def sign_in(self, google_sub: str, email: str, now: datetime, *, sign_up_limit: int | None = None,
+                sign_ups_per_day: int | None = None) -> User | None:
         """The account this Google identity belongs to, with its last sign-in set to ``now``; None if it isn't on
         the allow-list. An inactive account is returned too (the caller refuses it), so it can be told apart.
 
@@ -88,10 +89,12 @@ class UserRepository:
         changes, unless another account already has that address.
 
         ``sign_up_limit`` (open sign-up, ADR 0017): an account not on the list is added as a user while the table
-        has fewer rows than this; None if another account already has the address.
+        has fewer rows than this, and fewer than ``sign_ups_per_day`` accounts signed themselves up in the 24 hours
+        before ``now`` (invited accounts don't count); None if another account already has the address.
 
         Raises:
             SignUpFull: open sign-up is on and the table already has ``sign_up_limit`` rows.
+            SignUpsToday: open sign-up is on and ``sign_ups_per_day`` accounts signed up in the last 24 hours.
         """
         try:
             with self._conn.transaction(), self._conn.cursor() as cur:
@@ -106,7 +109,7 @@ class UserRepository:
                                 f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
                     row = cur.fetchone()
                 if row is None and sign_up_limit is not None:
-                    row = self._sign_up(cur, google_sub, email, sign_up_limit)
+                    row = self._sign_up(cur, google_sub, email, now, sign_up_limit, sign_ups_per_day)
                 if row is None:
                     return None
                 user = _user(row)
@@ -125,8 +128,9 @@ class UserRepository:
             raise _storage_error("Signing in", exc) from exc
 
     @staticmethod
-    def _sign_up(cur: psycopg.Cursor[Any], google_sub: str, email: str, limit: int) -> Sequence[Any] | None:
-        """Add this Google account as a user, unless its address is taken; SignUpFull at the limit."""
+    def _sign_up(cur: psycopg.Cursor[Any], google_sub: str, email: str, now: datetime, limit: int,
+                 per_day: int | None) -> Sequence[Any] | None:
+        """Add this Google account as a user, unless its address is taken; SignUpFull or SignUpsToday at a limit."""
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('astraea:users:sign-up'))")  # one sign-up at a time
         cur.execute("SELECT 1 FROM users WHERE email_key = %s", (email_key(email),))
         if cur.fetchone() is not None:  # the address belongs to another Google account
@@ -135,8 +139,14 @@ class UserRepository:
         count = cur.fetchone()
         if count is not None and count[0] >= limit:
             raise SignUpFull(f"The list has {count[0]} accounts (AUTH_MAX_USERS {limit})")
-        cur.execute(f"INSERT INTO users (email, google_sub, role) VALUES (%s, %s, 'user') "
-                    f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub))
+        if per_day is not None:
+            cur.execute("SELECT count(*) FROM users WHERE signed_up_at > %s", (now - timedelta(days=1),))
+            today = cur.fetchone()
+            if today is not None and today[0] >= per_day:
+                raise SignUpsToday(f"{today[0]} accounts signed up in the last 24 hours "
+                                   f"(AUTH_MAX_SIGNUPS_PER_DAY {per_day})")
+        cur.execute(f"INSERT INTO users (email, google_sub, role, signed_up_at) VALUES (%s, %s, 'user', %s) "
+                    f"ON CONFLICT (email_key) DO NOTHING RETURNING {_COLUMNS}", (email, google_sub, now))
         return cur.fetchone()
 
     # ----------------------------------------------------------- the admin page

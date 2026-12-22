@@ -91,6 +91,10 @@ class SignUpFull(NeoError):
     """Open sign-up (ADR 0017) is on, but the list already has AUTH_MAX_USERS accounts."""
 
 
+class SignUpsToday(NeoError):
+    """Open sign-up (ADR 0017) is on, but AUTH_MAX_SIGNUPS_PER_DAY accounts signed up in the last 24 hours."""
+
+
 class ProtectedUser(NeoError):
     """The change would lock the admins out: the first admin (AUTH_ADMIN_EMAIL) and yourself stay active admins."""
 

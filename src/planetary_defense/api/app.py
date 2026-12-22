@@ -69,7 +69,7 @@ from planetary_defense.application.watchlist_analyst import WatchlistAnalyst
 from planetary_defense.config import AuthConfig, McpConfig
 from planetary_defense.domain.anomaly_rules import AlertThresholds, default_rules
 from planetary_defense.domain.catalog import ObjectQuery, Priority, SortKey, WatchRequest
-from planetary_defense.domain.errors import NeoError, SignUpFull
+from planetary_defense.domain.errors import NeoError, SignUpFull, SignUpsToday
 from planetary_defense.domain.models import Severity
 from planetary_defense.domain.proposals import ApprovalChoice, ProposalCriteria, ProposalStatus
 from planetary_defense.domain.users import normalize_email
@@ -83,6 +83,7 @@ logger = logging.getLogger(__name__)
 
 PREFIX: Final = "/api/v1"
 MCP_PATH: Final = "/mcp"  # ADR 0010
+REGISTER_PATH: Final = "/register"  # OAuth dynamic client registration for agents (ADR 0013)
 STATIC_SUBJECT: Final = "admin"  # the static MCP token acts for the first admin (ADR 0015)
 ROOT: Final = Path(__file__).resolve().parents[3]
 CONTRACT: Final = ROOT / "openapi.yaml"
@@ -131,6 +132,7 @@ def create_app(
     thresholds: AlertThresholds | None = None,
     auth: AuthConfig | None = None,
     login_limiter: RateLimiter | None = None,
+    registration_limiter: RateLimiter | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     mcp: McpConfig | None = None,
     google_tokens: sessions.GoogleTokens = sessions.exchange_code,
@@ -152,6 +154,9 @@ def create_app(
     reads = read_limiter or RateLimiter(capacity=240, per_second=4)
     writes = write_limiter or RateLimiter(capacity=20, per_second=0.2)
     logins = login_limiter or RateLimiter(capacity=10, per_second=0.05)  # then one attempt per 20 s
+    # Agents register themselves (OAuth, ADR 0013) without signing in: 5 an hour per address, so nobody can fill
+    # the registration limit (mcp_server/oauth.py MAX_CLIENTS) and keep real agents out.
+    registrations = registration_limiter or RateLimiter(capacity=5, per_second=5 / 3600)
     mcp_app: Any = None
     oauth: Any = None
     lifespan: Any = None
@@ -227,6 +232,12 @@ def create_app(
     @app.middleware("http")
     async def require_session(request: Request, call_next: Callable[[Request], Any]) -> Response:
         mcp_call = request.url.path in mcp_paths  # its own bearer token, or OAuth's public endpoints
+        if mcp_call and request.url.path == REGISTER_PATH and request.method == "POST":
+            try:
+                registrations.check(client_of(request))
+            except ApiError as exc:
+                logger.warning("Agent registrations from one address hit the limit [%s]", request.state.request_id)
+                return error_response(request, exc)
         if auth is None or request.url.path in OPEN_PATHS or mcp_call:
             return await call_next(request)
         cookie = request.cookies.get(sessions.COOKIE)
@@ -579,10 +590,14 @@ def create_app(
         try:
             with open_connection() as conn:
                 user = UserRepository(conn, admin_email=auth.admin_email).sign_in(
-                    subject, email, now, sign_up_limit=auth.max_users if auth.open_signup else None)
+                    subject, email, now, sign_up_limit=auth.max_users if auth.open_signup else None,
+                    sign_ups_per_day=auth.max_signups_per_day if auth.open_signup else None)
         except SignUpFull as exc:
             logger.warning("A new Google account couldn't sign up: %s [%s]", exc, request.state.request_id)
             return refused("full")
+        except SignUpsToday as exc:
+            logger.warning("A new Google account couldn't sign up: %s [%s]", exc, request.state.request_id)
+            return refused("full_today")
         if user is None:  # no email in the log: this person isn't a user
             logger.info("A Google account that isn't on the list tried to sign in [%s]", request.state.request_id)
             return refused("not_invited")

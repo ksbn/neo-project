@@ -12,6 +12,7 @@ const next = safeNext(params.get("next"));
 const ERRORS = {
   not_invited: "This Google account isn't on the ASTRAEA list. Ask an admin to add your email.",
   full: "ASTRAEA has no room for new accounts right now. Try again later.",
+  full_today: "ASTRAEA has taken all the new accounts it can for today. Try again tomorrow.",
   inactive: "Your ASTRAEA access is paused. Ask an admin.",
   cancelled: "Sign-in was cancelled.",
   expired: "That sign-in took too long or was started elsewhere. Try again.",

@@ -153,6 +153,8 @@ def test_auth_required_fails_closed():
     ({"AUTH_OPEN_SIGNUP": "maybe"}, "AUTH_OPEN_SIGNUP"),
     ({"AUTH_MAX_USERS": "0"}, "AUTH_MAX_USERS"),
     ({"AUTH_MAX_USERS": "lots"}, "AUTH_MAX_USERS"),
+    ({"AUTH_MAX_SIGNUPS_PER_DAY": "0"}, "AUTH_MAX_SIGNUPS_PER_DAY"),
+    ({"AUTH_MAX_SIGNUPS_PER_DAY": "five"}, "AUTH_MAX_SIGNUPS_PER_DAY"),
 ])
 def test_bad_sign_in_settings_are_config_errors(change, match):
     with pytest.raises(ConfigError, match=match):
@@ -164,9 +166,10 @@ def test_sign_in_settings_defaults_and_secrets_stay_out_of_repr():
     assert config is not None
     assert (config.admin_email, config.public_url) == (ADMIN, "https://astraea.example.run.app")
     assert (config.session_hours, config.cookie_secure, config.analyses_per_hour) == (12.0, True, 3)
-    assert (config.open_signup, config.max_users) == (False, 25)
-    opened = Settings({**SETTINGS, "AUTH_OPEN_SIGNUP": "true", "AUTH_MAX_USERS": "40"}).auth()
-    assert opened is not None and (opened.open_signup, opened.max_users) == (True, 40)
+    assert (config.open_signup, config.max_users, config.max_signups_per_day) == (False, 25, 5)
+    opened = Settings({**SETTINGS, "AUTH_OPEN_SIGNUP": "true", "AUTH_MAX_USERS": "40",
+                       "AUTH_MAX_SIGNUPS_PER_DAY": "3"}).auth()
+    assert opened is not None and (opened.open_signup, opened.max_users, opened.max_signups_per_day) == (True, 40, 3)
     assert SECRET not in repr(config) and "google-client-secret" not in repr(config)
     local = Settings({**SETTINGS, "AUTH_PUBLIC_URL": "http://localhost:8010"}).auth()
     assert local is not None and local.public_url == "http://localhost:8010"
@@ -322,9 +325,9 @@ def test_someone_not_on_the_list_is_refused(private, google, caplog):
     assert "stranger@example.org" not in caplog.text and "isn't on the list" in caplog.text
 
 
-def open_app(seeded, clock, google, max_users: int = 25):
+def open_app(seeded, clock, google, max_users: int = 25, per_day: int = 5):
     config = AuthConfig(SECRET, CLIENT_ID, "google-client-secret", ADMIN, BASE, cookie_secure=False,
-                        open_signup=True, max_users=max_users)
+                        open_signup=True, max_users=max_users, max_signups_per_day=per_day)
     return client_for(private_app(seeded, clock, google, config))
 
 
@@ -356,6 +359,26 @@ def test_open_sign_up_stops_at_the_limit_and_keeps_paused_people_out(seeded, clo
     first_id = user_id(admin, "first@example.org")
     assert admin.patch("/users/{user_id}", path_params={"user_id": first_id}, json={"active": False}).status_code == 200
     assert refusal(sign_in(first, google, "first@example.org", sub="g-first")) == "inactive"
+
+
+def test_open_sign_up_takes_only_a_few_new_accounts_a_day(seeded, clock, google, caplog):
+    admin = open_app(seeded, clock, google, per_day=2)
+    sign_in(admin, google)  # the first admin doesn't count: they didn't sign themselves up
+    add_user(admin, "invited@example.org")  # nor does someone an admin invites
+    invited = open_app(seeded, clock, google, per_day=2)
+    assert sign_in(invited, google, "invited@example.org", sub="g-invited").status_code == 200
+    for name in ("one", "two"):
+        newcomer = open_app(seeded, clock, google, per_day=2)
+        assert sign_in(newcomer, google, f"{name}@example.org", sub=f"g-{name}").status_code == 200
+    caplog.set_level("WARNING")
+    late = open_app(seeded, clock, google, per_day=2)
+    assert refusal(sign_in(late, google, "three@example.org", sub="g-three")) == "full_today"
+    assert "three@example.org" not in caplog.text and "AUTH_MAX_SIGNUPS_PER_DAY 2" in caplog.text
+    # Those already in still sign in; a day later there is room again.
+    assert sign_in(newcomer, google, "two@example.org", sub="g-two").status_code == 200
+    clock.now += timedelta(days=1, minutes=1)
+    fresh = (clock.now + timedelta(hours=1)).timestamp()  # the fake Google's tokens are dated from NOW
+    assert sign_in(late, google, "three@example.org", sub="g-three", exp=fresh).status_code == 200
 
 
 def test_open_sign_up_does_not_hand_over_an_address_on_the_list(seeded, clock, google):

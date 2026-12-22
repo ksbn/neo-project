@@ -140,6 +140,7 @@ CASE
     WHEN (split_part(email, '@'::text, 2) = ANY (ARRAY['gmail.com'::text, 'googlemail.com'::text])) THEN (replace(split_part(email, '@'::text, 1), '.'::text, ''::text) || '@gmail.com'::text)
     ELSE email
 END) STORED,
+    signed_up_at timestamp with time zone,
     CONSTRAINT chk_users_email CHECK (((email = lower(email)) AND ((char_length(email) >= 3) AND (char_length(email) <= 254)) AND (POSITION(('@'::text) IN (email)) > 1))),
     CONSTRAINT chk_users_role CHECK ((role = ANY (ARRAY['admin'::text, 'user'::text])))
 );
@@ -262,6 +263,8 @@ CREATE INDEX idx_mcp_oauth_grants_client ON public.mcp_oauth_grants USING btree 
 CREATE INDEX idx_orbit_approaches_date ON public.orbit_approaches USING btree (close_approach_date);
 
 CREATE INDEX idx_watchlist_proposals_user_status_created ON public.watchlist_proposals USING btree (user_id, status, created_at DESC);
+
+CREATE INDEX ix_users_signed_up_at ON public.users USING btree (signed_up_at) WHERE (signed_up_at IS NOT NULL);
 
 CREATE UNIQUE INDEX uq_users_email_key ON public.users USING btree (email_key);
 
