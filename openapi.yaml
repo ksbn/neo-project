@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: ASTRAEA Planetary Defense API
+  title: ASTRAEA Planetary Defence API
   version: 1.0.0
   summary: Near-Earth objects, their close approaches and alerts, and each user's watchlist.
   description: |

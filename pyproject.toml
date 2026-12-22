@@ -1,12 +1,14 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]  # 77: the SPDX `license` string (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "planetary-defense"
 version = "0.1.0"
-description = "NASA NeoWs pipeline, REST API and Planetary Defense dashboard"
+description = "NASA NeoWs pipeline, REST API and planetary defence dashboard"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "requests>=2.32,<3",

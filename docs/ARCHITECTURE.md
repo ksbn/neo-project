@@ -1,47 +1,66 @@
 # Architecture
 
-High-level diagrams of how the NASA NeoWs pipeline fits together. They render on GitHub, and in the VS Code Markdown preview with a Mermaid extension.
+How ASTRAEA fits together, in diagrams. They render on GitHub, and in the VS Code Markdown preview with a Mermaid
+extension. The reasons behind each piece are in the [ADRs](adr/).
 
 - [1. The big picture](#1-the-big-picture)
 - [2. What one pipeline run does](#2-what-one-pipeline-run-does)
 - [3. Which file depends on which](#3-which-file-depends-on-which)
-- [4. How migrations reach the database](#4-how-migrations-reach-the-database)
+- [4. How code and migrations reach production](#4-how-code-and-migrations-reach-production)
 - [5. How the data is stored](#5-how-the-data-is-stored)
 
 ---
 
 ## 1. The big picture
 
-Who runs what, and where the data goes.
+Who runs what, and where the data goes, in production.
 
 ```mermaid
 flowchart LR
-    subgraph Mac["Your Mac"]
-        L["launchd<br/>daily timer"] --> D["daily_pipeline.sh<br/>wait for network + Docker"]
-        You(["You"]) --> R
-        D --> R["run_pipeline.sh<br/>combines the 2 steps"]
-        R -->|"step 1: schema"| M["migrate.sh<br/>dbmate"]
-        R -->|"step 2: data"| P["planetary_defense.cli"]
-        subgraph Docker
-            DB[("PostgreSQL<br/>asteroids table")]
-        end
-        M --> DB
-        P -->|"save (upsert)"| DB
-        A["ui/app.py<br/>Streamlit dashboard"] -->|"read"| DB
+    subgraph GH["GitHub Actions"]
+        SCH["scheduled-run.yml<br/>07:00, 11:00, 17:00 UTC"]
+        CI["ci.yml → deploy.yml<br/>every push to main"]
+        DRIFT["schema-drift.yml<br/>Mondays"]
     end
     NASA[("NASA NeoWs API")]
-    P -->|"fetch, 7 days at a time"| NASA
-    A -.->|"backup source if DB is empty or down"| NASA
-    GH["GitHub Actions CI"] -.->|"checks every PR"| Repo["Git repo"]
+    LLM["LLM provider<br/>Groq"]
+    NEON[("PostgreSQL 18<br/>Neon")]
+    subgraph GCP["Google Cloud, europe-west1"]
+        RUN["Cloud Run: neo-api<br/>dashboard · REST API · MCP"]
+        SM["Secret Manager"]
+    end
+    GRAF["Grafana Cloud<br/>traces, metrics, logs"]
+    People(["People<br/>Google sign-in"]) -->|"astrarea.cc"| RUN
+    Agents(["AI agents<br/>OAuth"]) -->|"/mcp"| RUN
+    SCH -->|"1. migrations, 2. pipeline"| NEON
+    SCH -->|"fetch the last 3 days"| NASA
+    SCH -->|"3. Watchlist Analyst"| LLM
+    CI -->|"migrate, then a new revision"| NEON
+    CI --> RUN
+    DRIFT -.->|"read-only schema check"| NEON
+    RUN --> NEON
+    RUN -->|"orbits on a cache miss"| NASA
+    RUN -->|"Analyze button"| LLM
+    SM -.->|"secrets at start-up"| RUN
+    RUN -.-> GRAF
+    SCH -.-> GRAF
 ```
 
 | Piece | Job |
 |---|---|
-| `scripts/daily_pipeline.sh` | Started by launchd. Waits for the network and Docker, then calls `run_pipeline.sh` |
-| `scripts/run_pipeline.sh` | The only place that combines the schema step and the data step |
-| `scripts/migrate.sh` | Schema step: applies or checks migrations with dbmate |
-| `planetary_defense.cli` | Data step: fetch from NASA, check, save to Postgres |
-| `planetary_defense.ui.app` | Dashboard that reads the saved data (`streamlit run app.py`) |
+| `scheduled-run.yml` | Three times a day: new migrations, the pipeline (`neo-pipeline`, the last three days), then the Watchlist Analyst (`neo-analyst`) for every user |
+| `ci.yml` and `deploy.yml` | Every push: checks, tests, image build and scan. On `main` also: migrate Neon, deploy a revision with no traffic, smoke-test it, move traffic, smoke-test astrarea.cc ([ADR 0011](adr/0011-continuous-deployment.md)) |
+| `schema-drift.yml` | Weekly: Neon's schema, read-only, must equal `db/schema.sql` |
+| Cloud Run (`neo-api`) | The dashboard, the REST API ([`openapi.yaml`](../openapi.yaml)) and the MCP endpoint, behind Google sign-in ([ADR 0014](adr/0014-google-sign-in-with-an-allow-list.md), [ADR 0017](adr/0017-open-sign-up-with-a-limit.md)). At most one instance, none when idle |
+| Neon | The database. Suspends when idle; `/livez` never touches it, so a sleeping database doesn't restart the app |
+| Secret Manager | The database password, the session secret, the Google client secret and the API keys ([ADR 0012](adr/0012-secrets-in-secret-manager.md)) |
+| Grafana Cloud | Telemetry from the app and the scheduled jobs, the ASTRAEA dashboard and the alerts ([ADR 0009](adr/0009-observability-with-opentelemetry.md)) |
+
+**Locally** the same programs run against Docker: `docker compose up -d` starts PostgreSQL 18 and applies the
+migrations, `neo-api` serves the dashboard on http://localhost:8010, and `scripts/run_pipeline.sh` fetches data
+(applying migrations first). `scripts/daily_pipeline.sh` can run it from a timer on a Mac (it waits for the
+network and Docker after sleep), and `docker compose --profile observability up -d lgtm` starts a local Grafana.
+`neo-mcp` serves the same MCP tools over stdio for Claude Desktop, Claude Code or Cursor.
 
 ---
 
@@ -81,102 +100,103 @@ Each window is saved in its own transaction, so a run that stops halfway keeps t
 
 ```mermaid
 flowchart TD
-    subgraph Entry["Entry points"]
-        pipeline["cli.py<br/>CLI, wiring, CLI_OUTCOMES"]
-        app["ui/app.py<br/>wiring, breakers, rendering"]
-        ui["ui/messages.py<br/>UI_MESSAGES"]
+    subgraph Entry["Entry points (wiring)"]
+        cli["cli.py<br/>neo-pipeline"]
+        api["api/app.py<br/>neo-api: REST, pages, sign-in"]
+        mcp["mcp_server/<br/>neo-mcp, /mcp"]
+        agents["agents/analyst.py, briefing.py<br/>neo-analyst, neo-briefing"]
     end
-    subgraph Services["Application services"]
-        ingest["application/ingest_feed.py<br/>IngestService, observers"]
-        dash["application/dashboard_service.py<br/>views, FallbackReader"]
-        res["infrastructure/error_boundary.py<br/>CircuitBreaker"]
+    subgraph Services["application/"]
+        ingest["ingest_feed.py<br/>IngestService, recorders"]
+        catalog["catalog_service.py, viewport.py<br/>objects, watchlist, 3D"]
+        analyst["watchlist_analyst.py, analyst_agent.py<br/>rules + LLM agent"]
+        enrich["enrich_orbit.py<br/>orbit cache"]
+        ports["ports.py<br/>Protocols"]
+        metrics["metrics.py<br/>OpenTelemetry instruments"]
     end
-    subgraph Core["Domain"]
-        ports["application/ports.py<br/>FeedSource, AsteroidStore, AsteroidReader, RunLog"]
-        domain["domain/models.py<br/>Asteroid, CloseApproach, Observation, latest"]
-        errors["domain/errors.py<br/>NeoError tree"]
+    subgraph Domain["domain/ (no I/O)"]
+        models["models.py, catalog.py, proposals.py, users.py"]
+        rules["anomaly_rules.py, orbital_math.py"]
+        errors["errors.py<br/>NeoError tree"]
     end
-    subgraph Adapters["Adapters"]
-        client["infrastructure/nasa_client.py<br/>talks to NASA"]
-        models["infrastructure/nasa_dto.py<br/>NASA JSON shapes"]
-        database["infrastructure/repository.py + db.py<br/>talks to Postgres"]
-        config["config.py<br/>reads .env"]
+    subgraph Adapters["infrastructure/"]
+        nasa["nasa_client.py, nasa_dto.py<br/>NASA"]
+        repos["repository.py, catalog_repository.py,<br/>proposal_repository.py, user_repository.py, db.py<br/>PostgreSQL"]
+        llm["llm.py<br/>Groq, OpenRouter, Gemini, Ollama"]
+        tele["telemetry.py<br/>OTLP export"]
     end
-    pipeline --> ingest
-    pipeline --> config
-    pipeline -->|"builds"| client
-    pipeline -->|"builds"| database
-    app --> dash
-    app --> res
-    app --> ui
-    app --> config
-    app -->|"builds"| client
-    app -->|"builds"| database
-    ingest --> ports
-    dash --> ports
-    ports --> domain
-    ingest --> domain
-    client -. "satisfies" .-> ports
-    database -. "satisfies" .-> ports
-    client --> models
-    models --> domain
-    database --> domain
-    client --> errors
-    models --> errors
-    database --> errors
-    config --> errors
-    models -.->|"copies column size limits from"| mig["db/migrations/*.sql"]
-    database -.->|"expects the table defined in"| mig
+    config["config.py<br/>reads the environment"]
+    cli & api & mcp & agents --> Services
+    cli & api & mcp & agents --> config
+    cli & api & mcp & agents -->|"build"| Adapters
+    Services --> Domain
+    ingest & catalog & analyst & enrich --> ports
+    nasa & repos & llm -. "satisfy" .-> ports
+    Adapters --> Domain
+    repos -.->|"expect the tables in"| mig["db/migrations/*.sql"]
+    nasa -.->|"copies column size limits from"| mig
 ```
 
-Solid arrows are Python imports. Services and ports import only the domain; the entry points are the only modules that pick concrete adapters. Dotted arrows to `application/ports.py` mean "has the methods the protocol asks for"; nothing inherits, and pyright checks it in CI. Dotted arrows to migrations are assumptions kept in sync by hand. Tests fail if the column size limits in `nasa_dto.py` or the column list in `repository.py` drift from the migrations.
+Solid arrows are Python imports. `domain/` imports nothing else from the package, `application/` imports only the
+domain, and only the entry points pick concrete adapters. Dotted arrows to `application/ports.py` mean "has the
+methods the Protocol asks for": nothing inherits, and pyright checks it in CI, for the adapters and for the test
+fakes in `tests/fakes.py`. Dotted arrows to migrations are kept in sync by tests: the column size limits in
+`nasa_dto.py` and the columns `repository.py` writes fail a test if they drift from the schema.
 
-Errors: each adapter turns its library's exceptions into one `NeoError` subclass (`UpstreamUnavailable`, `UpstreamRateLimited`, `UpstreamAuthError`, `UpstreamRequestError`, `FeedContractError`, `StorageError`, `ConfigError`). The classes only classify. `cli.CLI_OUTCOMES` maps them to exit codes and `ui.messages.UI_MESSAGES` to dashboard text, both by the most specific class, so a new subclass can never crash a handler.
+Errors: each adapter turns its library's exceptions into one `NeoError` subclass (`UpstreamUnavailable`,
+`UpstreamRateLimited`, `StorageError`, `ConfigError`, `LlmUnavailable`, ...). The classes only classify. Each entry
+point maps them by the most specific class: `cli.CLI_OUTCOMES` to exit codes, `api/errors.py` `API_OUTCOMES` to
+HTTP statuses and error codes, `mcp_server/errors.py` to an agent-readable error with a fix. A new subclass can
+never crash a handler.
 
 ---
 
-## 4. How migrations reach the database
+## 4. How code and migrations reach production
 
 ```mermaid
 flowchart LR
-    N["migrate new name<br/>creates timestamped .sql"] --> PR["Open a PR"]
-    PR --> CI{"CI on fresh Postgres"}
-    CI -->|"0"| G["Applied files unchanged,<br/>new ones keep the old code working"]
-    CI -->|"1"| S["Apply main's migrations,<br/>then this branch's with --strict,<br/>schema = db/schema.sql"]
-    CI -->|"2"| RB["Roll everything back,<br/>apply again"]
-    CI -->|"3"| T["pyright, then pytest"]
-    G & S & RB & T --> MG["Merge"]
-    MG --> RUN["Next daily run or<br/>run_pipeline.sh"]
-    RUN --> UP["dbmate up<br/>applies pending files in timestamp order"]
-    UP --> DB[("PostgreSQL<br/>schema_migrations records each file")]
+    N["migrate new name<br/>a timestamped .sql"] --> PR["Pull request"]
+    PR --> CI{"CI on a fresh PostgreSQL 18"}
+    CI --> G["Applied files unchanged;<br/>new ones keep the running code working"]
+    CI --> S["main's migrations, then the PR's<br/>with --strict; schema = db/schema.sql"]
+    CI --> RB["Roll everything back,<br/>apply again"]
+    CI --> T["gitleaks, ruff, pyright, pytest,<br/>image build, Trivy"]
+    G & S & RB & T --> MG["Merge to main"]
+    MG --> MN["deploy.yml: migrate Neon<br/>(planetary_defense.infrastructure.migrate)"]
+    MN --> REV["New Cloud Run revision,<br/>no traffic, smoke-tested"]
+    REV --> TR["All traffic to it,<br/>smoke-test astrarea.cc"]
 ```
 
-dbmate applies only files not yet recorded in `schema_migrations`, oldest timestamp first. Strict mode rejects a file older than one already applied.
+Neon is migrated **before** the new code takes traffic, so every migration must keep the previous release working
+(expand, then contract; CI flags risky statements). Locally dbmate applies the same files; on Neon a
+dbmate-compatible migrator does, over libpq, with the same `schema_migrations` table. Both apply only files not yet
+recorded there, oldest timestamp first, and strict mode rejects a file older than one already applied.
 
 ---
 
 ## 5. How the data is stored
 
-Three tables. `asteroids` is the **current state**: one row per asteroid with its newest close approach, which is what the dashboard lists. `close_approaches` is the **history**: every pass the pipeline has seen. `ingestion_runs` records **what each pipeline run did**, which the dashboard shows as "last run".
+The core is three tables. `asteroids` is the **current state**: one row per asteroid with its newest close
+approach, which is what the dashboard lists. `close_approaches` is the **history**: every pass the pipeline has
+seen. `ingestion_runs` records **what each pipeline run did**, which the dashboard shows as the data's freshness.
+Around them: alerts, the orbit cache, and the per-user tables.
 
 ```mermaid
 erDiagram
     ASTEROIDS ||--o{ CLOSE_APPROACHES : "has passes"
+    ASTEROIDS ||--o{ ANOMALY_ALERTS : "raised for"
+    ORBITAL_ELEMENTS ||--o{ ORBIT_APPROACHES : "predicts"
+    USERS ||--o{ WATCHLIST : "follows"
+    USERS ||--o{ WATCHLIST_PROPOSALS : "decides"
+    ASTEROIDS ||--o{ WATCHLIST : "watched as"
     ASTEROIDS {
         text neo_reference_id PK
         text name
-        text nasa_jpl_url
-        numeric absolute_magnitude_h
-        numeric estimated_diameter_min_km
-        numeric estimated_diameter_max_km
         boolean is_potentially_hazardous
-        boolean is_sentry_object
+        numeric estimated_diameter_max_km
         date close_approach_date "newest pass"
         numeric relative_velocity_km_s "newest pass"
         numeric miss_distance_km "newest pass"
-        text orbiting_body "newest pass"
-        timestamptz created_at
-        timestamptz updated_at
     }
     CLOSE_APPROACHES {
         text neo_reference_id PK, FK
@@ -184,46 +204,60 @@ erDiagram
         text orbiting_body PK
         numeric relative_velocity_km_s
         numeric miss_distance_km
-        timestamptz created_at
-        timestamptz updated_at
     }
-    ASTEROIDS ||--o{ ANOMALY_ALERTS : "raised for"
     ANOMALY_ALERTS {
         text neo_reference_id PK, FK
         date close_approach_date PK
         text rule PK
         smallint severity "1 info .. 4 critical"
-        text message
-        float value
-        float threshold
         timestamptz raised_at "first raised"
     }
     ORBITAL_ELEMENTS {
         text neo_reference_id PK "any NEO, no FK"
         float semi_major_axis_au
         float eccentricity
-        float inclination_deg
-        float ascending_node_deg
-        float perihelion_argument_deg
-        float mean_anomaly_deg
-        float epoch_jd
-        text orbit_class
         timestamptz fetched_at "cache age"
+    }
+    ORBIT_APPROACHES {
+        text neo_reference_id FK
+        date close_approach_date "past and predicted"
+        float miss_distance_km
     }
     INGESTION_RUNS {
         bigint id PK
-        timestamptz started_at
         timestamptz finished_at
-        date start_date
-        date end_date
         text status "success, partial, failed"
         int inserted
-        int updated
-        int new_approaches
         text error_category "NeoError class name"
-        text error_message
+    }
+    USERS {
+        uuid id PK
+        text email
+        text role "admin or user"
+        boolean active
+        timestamptz signed_up_at "open sign-up"
+    }
+    WATCHLIST {
+        uuid id PK
+        uuid user_id FK
+        text neo_reference_id FK
+        text priority
+        float alert_threshold_ld
+    }
+    WATCHLIST_PROPOSALS {
+        uuid id PK
+        uuid user_id FK
+        text neo_reference_id
+        text kind "watch or update"
+        text status "pending, approved, rejected, dismissed"
+        text source "agent, llm or rules"
+        jsonb trace "the agent's steps"
     }
 ```
+
+`mcp_oauth_clients` and `mcp_oauth_grants` (not drawn) hold the AI agents connected with OAuth and their tokens,
+stored as SHA-256 hashes ([ADR 0013](adr/0013-oauth-for-the-mcp-endpoint.md)). The full schema is
+[`db/schema.sql`](../db/schema.sql).
 
 How one window is written (all in one transaction, `AsteroidRepository.save`):
 
@@ -232,6 +266,6 @@ How one window is written (all in one transaction, `AsteroidRepository.save`):
 
 The `close_approaches` migration seeded the table from the approaches already in `asteroids`, so history starts with what was stored before it existed.
 
-`ingestion_runs` gets one row per run that started fetching, written by `application.ingest_feed.IngestionRunRecorder` over its own autocommit connection, so a failed or partial run is recorded even after its data transaction rolled back. Runs that stop earlier (missing settings, database down) can't be recorded; the dashboard flags data older than 36 hours instead. Dry runs record nothing.
+`ingestion_runs` gets one row per run that started fetching, written by `application.ingest_feed.IngestionRunRecorder` over its own autocommit connection, so a failed or partial run is recorded even after its data transaction rolled back. Runs that stop earlier (missing settings, database down) can't be recorded; instead the dashboard colours the data's age (amber after 12 hours, red after 30), and Grafana alerts when no run has succeeded for 16 hours. Dry runs record nothing.
 
 `anomaly_alerts` is derived data: each pipeline window replaces the alerts of the passes it fetched (`application.ingest_feed.AlertRecorder`), keeping `raised_at` for alerts that still fire. `orbital_elements` is a cache for the 3D views, filled on demand by `application.enrich_orbit.OrbitEnricher`; it has no foreign key so that asteroids seen only through the live NASA fallback can be cached too.
