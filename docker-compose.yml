@@ -56,7 +56,7 @@ services:
   #   docker compose --profile observability up -d lgtm      # Grafana: http://localhost:3000 (admin / admin)
   # The app sends to it when TELEMETRY_ENABLED=true (OTLP/HTTP on localhost:4318).
   lgtm:
-    image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
     container_name: neo_lgtm
     profiles: ["observability"]
     restart: unless-stopped
