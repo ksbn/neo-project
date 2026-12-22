@@ -85,7 +85,7 @@ class AuthConfig:
     """Sign-in with Google for a private deployment (ADR 0014): only accounts on the allow-list (the ``users``
     table) get in; ``admin_email`` is the first admin, who needs no invitation. With ``open_signup`` (ADR 0017)
     any Google account gets in and is added as a user at its first sign-in, while the list has fewer than
-    ``max_users`` accounts."""
+    ``max_users`` accounts and fewer than ``max_signups_per_day`` signed up in the last 24 hours."""
 
     session_secret: str = field(repr=False)  # signs the session cookies; rotating it signs everyone out
     google_client_id: str
@@ -97,6 +97,7 @@ class AuthConfig:
     analyses_per_hour: int = 3               # analyst runs per user (each can spend the LLM quota); admins: no limit
     open_signup: bool = False                # anyone with a Google account may sign up (ADR 0017)
     max_users: int = 25                      # with open_signup: no new accounts once the list has this many
+    max_signups_per_day: int = 5             # with open_signup: at most this many sign-ups in any 24 hours
 
 
 def _public_url(raw: str) -> str | None:
@@ -256,9 +257,15 @@ class Settings:
             raise ConfigError("AUTH_MAX_USERS must be a whole number") from None
         if not 1 <= max_users <= 10_000:
             raise ConfigError("AUTH_MAX_USERS must be between 1 and 10000")
+        try:
+            per_day = int(env.get("AUTH_MAX_SIGNUPS_PER_DAY") or 5)
+        except ValueError:
+            raise ConfigError("AUTH_MAX_SIGNUPS_PER_DAY must be a whole number") from None
+        if not 1 <= per_day <= 1_000:
+            raise ConfigError("AUTH_MAX_SIGNUPS_PER_DAY must be between 1 and 1000")
         return AuthConfig(secret, client_id, client_secret, admin_email, public_url, hours,
                           _flag(env, "AUTH_COOKIE_SECURE", True), analyses,
-                          _flag(env, "AUTH_OPEN_SIGNUP", False), max_users)
+                          _flag(env, "AUTH_OPEN_SIGNUP", False), max_users, per_day)
 
     def mcp(self) -> McpConfig | None:
         """The MCP endpoint at /mcp (ADR 0010), or None when MCP_ENABLED isn't true.

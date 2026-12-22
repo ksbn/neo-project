@@ -28,6 +28,13 @@ use the Groq quota, and the app runs on free tiers (Cloud Run, Neon).
   rather than remove to keep someone out.
 * The login and privacy pages no longer say the app is invitation-only.
 
+* **Update 22/12/2026: a daily cap too.** `AUTH_MAX_SIGNUPS_PER_DAY` (default 5) limits how many accounts may
+  sign themselves up in any 24 hours, so the whole list can't be filled in one evening with throwaway Google
+  accounts. A new column, `users.signed_up_at`, records when an account signed itself up; invited accounts and
+  the first admin have none and don't count. Past the cap a newcomer sees `error=full_today` ("try again
+  tomorrow"). The same day, agent registration (`/register`, ADR 0013) got a limit of 5 an hour per address, and
+  registrations nobody approves are removed after an hour instead of a day.
+
 ## Consequences
 
 * Strangers get a personal watchlist and analyst runs on the operator's quota, up to the cap. Raise the cap only

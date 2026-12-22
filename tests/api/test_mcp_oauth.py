@@ -31,11 +31,13 @@ LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 
-def app_for(conn: psycopg.Connection, *, auth=CONFIG, read_only: bool = False, token_sha256: str | None = None):
+def app_for(conn: psycopg.Connection, *, auth=CONFIG, read_only: bool = False, token_sha256: str | None = None,
+            registrations: RateLimiter | None = None):
     return create_app(lambda: nullcontext(conn), today=lambda: TODAY, clock=lambda: NOW, auth=auth,
                       mcp=McpConfig(token_sha256, read_only, public_url=BASE),
                       read_limiter=RateLimiter(10_000, 1_000), write_limiter=RateLimiter(10_000, 1_000),
-                      login_limiter=RateLimiter(10_000, 1_000))
+                      login_limiter=RateLimiter(10_000, 1_000),
+                      registration_limiter=registrations or RateLimiter(10_000, 1_000))
 
 
 class Browser(TestClient):
@@ -259,6 +261,22 @@ def test_registration_is_bounded(seeded):
             register(http, f"agent {i}")
         r = http.post("/register", json={"redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"})
         assert r.status_code == 400 and r.json()["error"] == "invalid_client_metadata"
+
+
+def test_one_address_can_register_only_a_few_agents_an_hour(seeded, caplog):
+    with TestClient(app_for(seeded, registrations=RateLimiter(5, 5 / 3600)), base_url=BASE) as http:
+        for i in range(5):
+            register(http, f"agent {i}")
+        r = http.post("/register", json={"redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"})
+        assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+        assert r.json()["code"] == "RATE_LIMITED" and "hit the limit" in caplog.text
+        # Discovery and the rest of OAuth are not counted.
+        assert http.get("/.well-known/oauth-authorization-server").status_code == 200
+
+
+def test_unapproved_registrations_are_removed_after_an_hour(seeded):
+    from planetary_defense.mcp_server.oauth import ABANDONED_CLIENT_S
+    assert ABANDONED_CLIENT_S == 3600
 
 
 # --------------------------------------------------------------------------- settings

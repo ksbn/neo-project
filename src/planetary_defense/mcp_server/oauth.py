@@ -53,7 +53,7 @@ REFRESH_TTL_S: Final = 30 * 24 * 3600
 CODE_TTL_S: Final = 300
 CONSENT_TTL_S: Final = 600
 MAX_CLIENTS: Final = 100            # registration is open by design; this bounds what it can fill
-ABANDONED_CLIENT_S: Final = 24 * 3600  # a registration never approved within a day is removed
+ABANDONED_CLIENT_S: Final = 3600  # a registration not approved within an hour is removed
 CONSENT_PATH: Final = "/oauth/consent"
 STATIC_CLIENT: Final = "static-token"
 #: Every path the SDK serves for OAuth; the API routes them to the MCP app and keeps them out of the login.
