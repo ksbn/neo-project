@@ -460,12 +460,13 @@ Each file has a `-- migrate:up` section and a `-- migrate:down` section. Rules:
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push and PR, as five parallel jobs:
 
-* **checks**: `uv.lock` matches `pyproject.toml`; ruff, pyright and the OpenAPI lint.
+* **checks**: no secret in any commit (gitleaks, which prints where but never the value); `uv.lock` matches
+  `pyproject.toml`; ruff, pyright and the OpenAPI lint.
 * **audit**: pip-audit looks up every locked dependency in the vulnerability databases.
 * **migrations**: on a PR, first checks that no migration already on the base branch was changed and that new ones don't break the running version ([scripts/check_migrations.sh](scripts/check_migrations.sh)). Then, on a fresh PostgreSQL, it applies the base branch's migrations, then the PR's with `--strict` (fails if the PR adds a migration that sorts before one already on the base branch), compares the resulting schema with `db/schema.sql`, then rolls every migration back and applies them again, which checks that each `-- migrate:down` really undoes its `up`.
 * **tests**: the suite on PostgreSQL, with a coverage floor. `TESTS_REQUIRE_DB=1` makes a missing database a failure, not hundreds of skipped tests.
 * **image**: builds the Dockerfile, starts it and checks it like a deploy ([scripts/smoke_image.sh](scripts/smoke_image.sh): `/livez`, `/readyz`, the login page, `401` from the API, not root), then scans it with Trivy (fails on HIGH or CRITICAL issues that have a fix).
 
-Everything is pinned: Python packages in `uv.lock` (the image installs the same hash-checked versions), actions by commit SHA, images by digest. [Dependabot](.github/dependabot.yml) opens weekly update PRs, and CI tests each one.
+Everything is pinned: Python packages in `uv.lock` (the image installs the same hash-checked versions), actions by commit SHA, images by digest (in `docker-compose.yml` too, where PostgreSQL is 18, like Neon). [Dependabot](.github/dependabot.yml) opens weekly update PRs, and CI tests each one. The deploy gets only the database secrets it needs, and a weekly job ([schema-drift.yml](.github/workflows/schema-drift.yml)) checks that Neon's schema still equals `db/schema.sql`.
 
 `/livez` (the process answers) and `/readyz` (it reaches the database) are open without a session and answer only `{"status": ...}`. Cloud Run's startup and liveness probes use `/livez`, so a suspended Neon never restarts the container.

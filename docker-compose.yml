@@ -1,6 +1,8 @@
+# Images pinned by digest, the same as CI's (.github/workflows/ci.yml); Dependabot proposes updates.
 services:
   db:
-    image: postgres:15
+    # PostgreSQL 18, the version Neon runs, so local runs behave like production.
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     container_name: neo_postgres
     restart: unless-stopped
     environment:
@@ -10,7 +12,10 @@ services:
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
-      - neo_pgdata:/var/lib/postgresql/data
+      # The 18 image keeps its data under /var/lib/postgresql/18/docker, so the volume is mounted one level up.
+      # neo_pgdata18 is new: neo_pgdata still holds the PostgreSQL 15 data (moved over with pg_dump on 22/12/2026)
+      # until you remove it with `docker volume rm neo-project_neo_pgdata`.
+      - neo_pgdata18:/var/lib/postgresql
     healthcheck:
       # $$ escapes to the container's own env vars rather than compose interpolation.
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -24,7 +29,7 @@ services:
   #   docker compose run --rm migrate status   # list applied/pending
   #   docker compose run --rm migrate new add_x  # create a new migration file
   migrate:
-    image: ghcr.io/amacneil/dbmate:2.37.0
+    image: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
     environment:
       # URL-encode DB_PASSWORD in .env if it contains characters like @ : / ?
       DATABASE_URL: "postgres://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?sslmode=disable"
@@ -51,7 +56,7 @@ services:
   #   docker compose --profile observability up -d lgtm      # Grafana: http://localhost:3000 (admin / admin)
   # The app sends to it when TELEMETRY_ENABLED=true (OTLP/HTTP on localhost:4318).
   lgtm:
-    image: grafana/otel-lgtm:0.41.1
+    image: grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
     container_name: neo_lgtm
     profiles: ["observability"]
     restart: unless-stopped
@@ -67,5 +72,5 @@ services:
       - neo_lgtm_data:/data   # keeps metrics, logs and traces across restarts
 
 volumes:
-  neo_pgdata:
+  neo_pgdata18:
   neo_lgtm_data:

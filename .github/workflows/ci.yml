@@ -1,7 +1,8 @@
 name: CI
 
 # Every push to main and every PR. Five jobs in parallel, so a lint error shows in a minute, not after the tests:
-#   checks      the lock matches pyproject.toml; ruff; pyright; the OpenAPI contract
+#   checks      no secrets anywhere in the git history (gitleaks); the lock matches pyproject.toml; ruff; pyright;
+#               the OpenAPI contract
 #   audit       known vulnerabilities in the locked dependencies (pip-audit)
 #   migrations  applied migrations unchanged, new ones safe for the running version; db/migrations apply in strict
 #               order, match db/schema.sql, roll back completely, and apply again
@@ -29,6 +30,7 @@ env:
   # Same image as docker-compose.yml, so CI and local runs behave alike.
   DBMATE_IMAGE: ghcr.io/amacneil/dbmate:2.37.0@sha256:0101fcc9999596f4a6930e5627296cd91f3bfa225e3e8c1699fc00881e439cc6
   TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 
 jobs:
   checks:
@@ -36,6 +38,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # every commit, for the secrets scan
+      - name: No secrets in any commit (gitleaks; a finding prints the file and line, never the value)
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" "$GITLEAKS_IMAGE" git /repo --redact --no-banner --exit-code 1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -210,4 +216,8 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/deploy.yml
-    secrets: inherit
+    secrets:  # only what deploying needs (the database, for migrations), not every repository secret
+      DB_HOST: ${{ secrets.DB_HOST }}
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}

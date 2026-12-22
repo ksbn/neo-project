@@ -3,10 +3,14 @@
 #
 #   scripts/schema_dump.sh > db/schema.sql      # after adding a migration: commit the result with it
 #   scripts/schema_dump.sh | diff -u db/schema.sql -   # what CI checks
+#   scripts/schema_dump.sh --live | diff -u db/schema.sql -   # does a real database (Neon) still match?
 #
 # Without DATABASE_URL it starts a throwaway PostgreSQL 18 (the version Neon runs) on this machine, applies every
 # migration with dbmate, dumps it and removes the container, so the local database is never touched. With
-# DATABASE_URL (CI, after its migration step) it dumps that database instead.
+# DATABASE_URL (CI, after its migration step) it dumps that database instead. With --live it dumps the database
+# named by DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD and DB_SSLMODE (the app's own settings), read-only: the
+# weekly drift check (.github/workflows/schema-drift.yml) compares production with the migrations this way. The
+# password goes to pg_dump as an environment variable, never on a command line.
 #
 # The committed file shows a reviewer the schema a migration really leads to, and CI fails when the two
 # disagree, so the schema can't drift from the migrations unnoticed.
@@ -26,6 +30,15 @@ dump() {  # $1: connection URL reachable from the host network (Linux, e.g. CI)
     docker run --rm --network host "$postgres_image" \
         pg_dump --schema-only --no-owner --no-privileges --no-comments "$1" | normalize
 }
+
+if [ "${1:-}" = "--live" ]; then
+    : "${DB_HOST:?--live needs DB_HOST}" "${DB_NAME:?--live needs DB_NAME}" "${DB_USER:?--live needs DB_USER}"
+    PGHOST="$DB_HOST" PGPORT="${DB_PORT:-5432}" PGDATABASE="$DB_NAME" PGUSER="$DB_USER" \
+        PGPASSWORD="${DB_PASSWORD:-}" PGSSLMODE="${DB_SSLMODE:-require}" PGOPTIONS="-c default_transaction_read_only=on" \
+        docker run --rm -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD -e PGSSLMODE -e PGOPTIONS \
+        "$postgres_image" pg_dump --schema-only --no-owner --no-privileges --no-comments | normalize
+    exit 0
+fi
 
 if [ -n "${DATABASE_URL:-}" ]; then
     dump "$DATABASE_URL"
