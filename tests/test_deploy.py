@@ -21,7 +21,7 @@ def test_the_image_always_needs_sign_in_and_does_not_run_as_root():
     dockerfile = read("Dockerfile")
     assert "AUTH_REQUIRED=true" in dockerfile          # fails closed without the Google sign-in settings
     assert re.search(r"^USER astraea$", dockerfile, re.M)
-    assert '--host 0.0.0.0 --port \\"${PORT}\\"' in dockerfile and "FORWARDED_ALLOW_IPS=*" in dockerfile
+    assert '--host 0.0.0.0 --port \\"${PORT}\\"' in dockerfile and "FORWARDED_HOPS=1" in dockerfile
 
 
 def test_secrets_never_reach_the_image_or_git():

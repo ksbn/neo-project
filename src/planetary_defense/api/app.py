@@ -32,6 +32,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 
 from planetary_defense.api import auth as sessions
+from planetary_defense.api.edge import ForwardedFor, security_headers
 from planetary_defense.api.errors import ApiError, RateLimiter, classify, error_response, from_domain
 from planetary_defense.api.schemas import (
     AgentListOut,
@@ -250,6 +251,13 @@ def create_app(
         request.state.request_id = incoming if _REQUEST_ID.match(incoming) else uuidlib.uuid4().hex[:16]
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
+        return response
+
+    # Declared last, so it is the outermost: redirects to the login and error responses get the headers too.
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next: Callable[[Request], Any]) -> Response:
+        response = await call_next(request)
+        security_headers(response.headers, https=request.url.scheme == "https")
         return response
 
     @app.exception_handler(ApiError)
@@ -849,9 +857,12 @@ def main() -> None:  # pragma: no cover - starts a server
         providers = otel.setup(telemetry_config, "astraea-api")
         otel.instrument_app(app, providers)
         atexit.register(otel.shutdown, providers)
+    try:
+        hops = settings.forwarded_hops()
+    except ConfigError as exc:
+        raise SystemExit(f"Configuration error: {exc}") from None
     # log_config=None: uvicorn's own loggers (startup, access lines) go through the root logger set up above, so
-    # they get the same format (JSON on Cloud Run) instead of uvicorn's plain text.
-    uvicorn.run(app,
-                host=args.host, port=args.port, proxy_headers=True,
-                forwarded_allow_ips=settings.forwarded_allow_ips(), log_config=None)
+    # they get the same format (JSON on Cloud Run) instead of uvicorn's plain text. uvicorn's proxy handling is
+    # off: ForwardedFor reads X-Forwarded-For from the right, so a client can't choose its own address.
+    uvicorn.run(ForwardedFor(app, hops), host=args.host, port=args.port, proxy_headers=False, log_config=None)
 

@@ -126,17 +126,32 @@ class RateLimiter:
 
     In-process, so per server process; behind several processes it would live in Redis
     or at the gateway instead.
+
+    It remembers at most ``max_clients`` clients, so a flood of new addresses can't grow memory without end:
+    at the limit it forgets the clients whose bucket has refilled (they would start full anyway), and if that
+    isn't enough, the half that was quiet longest.
     """
 
-    def __init__(self, capacity: int, per_second: float, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, capacity: int, per_second: float, clock: Callable[[], float] = time.monotonic, *,
+                 max_clients: int = 10_000) -> None:
         self.capacity, self.per_second, self._clock = capacity, per_second, clock
+        self.max_clients = max_clients
         self._buckets: dict[str, _Bucket] = {}
         self._lock = threading.Lock()
+
+    def _make_room(self, now: float) -> None:
+        refill_s = self.capacity / self.per_second
+        self._buckets = {k: b for k, b in self._buckets.items() if now - b.updated < refill_s}
+        if len(self._buckets) >= self.max_clients:
+            keep = sorted(self._buckets.items(), key=lambda kv: kv[1].updated)[len(self._buckets) // 2:]
+            self._buckets = dict(keep)
 
     def check(self, client: str) -> None:
         """Take one token, or raise a 429 ApiError with Retry-After."""
         with self._lock:
             now = self._clock()
+            if client not in self._buckets and len(self._buckets) >= self.max_clients:
+                self._make_room(now)
             b = self._buckets.setdefault(client, _Bucket(float(self.capacity), now))
             b.tokens = min(self.capacity, b.tokens + (now - b.updated) * self.per_second)
             b.updated = now

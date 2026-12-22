@@ -287,9 +287,17 @@ class Settings:
                               "(create it with `neo-mcp --new-token`) or MCP_OAUTH")
         return McpConfig(digest, _flag(env, "MCP_READ_ONLY", False), public_url)
 
-    def forwarded_allow_ips(self) -> str:
-        """Proxies whose X-Forwarded-For is trusted (FORWARDED_ALLOW_IPS; "*" behind Cloud Run)."""
-        return (self.env.get("FORWARDED_ALLOW_IPS") or "127.0.0.1").strip()
+    def forwarded_hops(self) -> int:
+        """How many proxies in front of the app append to X-Forwarded-For (FORWARDED_HOPS): 1 behind Cloud Run,
+        0 (the default) to use the TCP peer and ignore the header.
+
+        Raises:
+            ConfigError: not a whole number from 0 to 5.
+        """
+        raw = (self.env.get("FORWARDED_HOPS") or "0").strip()
+        if not raw.isdigit() or not 0 <= int(raw) <= 5:
+            raise ConfigError(f"FORWARDED_HOPS must be a whole number from 0 to 5, got {raw!r}")
+        return int(raw)
 
     def telemetry(self) -> TelemetryConfig | None:
         """OpenTelemetry export (ADR 0009), or None when TELEMETRY_ENABLED isn't true (the default)."""
