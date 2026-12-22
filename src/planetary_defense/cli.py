@@ -299,7 +299,8 @@ RUN_OUTCOMES: dict[int, str] = {ExitCode.OK: "ok", ExitCode.PARTIAL: "partial", 
 def _start_telemetry(settings: Settings | None) -> Any:
     """Telemetry providers when TELEMETRY_ENABLED is true (ADR 0009), else None. Never stops the run."""
     try:
-        config = (settings or Settings.load()).telemetry()
+        settings = settings or Settings.load()
+        config = settings.telemetry()
     except ConfigError as exc:  # the run itself reports a broken configuration; telemetry just stays off
         logger.warning("Telemetry off: %s", exc)
         return None
@@ -307,7 +308,11 @@ def _start_telemetry(settings: Settings | None) -> Any:
         return None
     from planetary_defense.infrastructure import telemetry as otel
 
-    return otel.setup(config, "astraea-pipeline")
+    providers = otel.setup(config, "astraea-pipeline")
+    # Read when the run's metrics are flushed at the end, so the gauges show the state the run left behind.
+    db = settings.db()
+    otel.watch_system(lambda: connect(db, connect_timeout=5, application_name="neo-pipeline"))
+    return providers
 
 
 def _record_run(code: int | None, seconds: float) -> None:

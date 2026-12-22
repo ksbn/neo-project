@@ -8,9 +8,11 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import nullcontext
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 import requests
 import responses
@@ -18,13 +20,17 @@ from fastapi.testclient import TestClient
 
 from planetary_defense.api.app import create_app
 from planetary_defense.api.errors import RateLimiter
+from planetary_defense.application import metrics
+from planetary_defense.application.metrics import SystemGauges, SystemState
 from planetary_defense.cli import ExitCode
 from planetary_defense.config import LlmConfig, Settings, TelemetryConfig, parse_otlp_headers
 from planetary_defense.domain.errors import ConfigError, LlmUnavailable
 from planetary_defense.infrastructure import telemetry as otel
 from planetary_defense.infrastructure.llm import HttpLlmClient
-from planetary_defense.infrastructure.repository import AsteroidRepository
+from planetary_defense.infrastructure.repository import AsteroidRepository, read_system_state
 
+from ..application.test_system_gauges import STATE
+from ..fakes import InMemoryStore
 from ..test_cli import ENV, FEED, run, week_feed
 from .conftest import NEAR, TODAY
 from .test_analyst_agent import ScriptedChat, decide, item
@@ -344,3 +350,109 @@ def test_all_three_signals_reach_the_collector_with_the_authorization_header():
         server.shutdown()
     assert sorted(_Collector.received) == [(f"/otlp/v1/{signal}", "Basic czNjcjN0")
                                            for signal in ("logs", "metrics", "traces")]
+
+
+# --------------------------------------------------------------------------- #
+# The state of the system and the process
+# --------------------------------------------------------------------------- #
+
+def test_the_system_state_is_exported_as_gauges(otel_c):
+    metrics.watch_system(SystemGauges(lambda: STATE))
+    try:
+        assert otel_c.metric("astraea.data.last_success_timestamp") == {(): STATE.last_success_at.timestamp()}
+        assert otel_c.metric("astraea.users") == {(("state", "active"),): 3, (("state", "inactive"),): 1}
+        assert otel_c.metric("astraea.proposals.pending") == {(): 2}
+        assert otel_c.metric("astraea.watchlist.entries") == {(): 5}
+    finally:
+        metrics.watch_system(None)
+
+
+def test_without_a_successful_run_or_a_source_nothing_is_reported(otel_c):
+    never = SystemState(last_success_at=None, active_users=1, inactive_users=0, pending_proposals=0,
+                        watchlist_entries=0)
+    metrics.watch_system(SystemGauges(lambda: never))
+    try:
+        assert otel_c.metric("astraea.data.last_success_timestamp") == {}
+        assert otel_c.metric("astraea.users")[(("state", "active"),)] == 1
+    finally:
+        metrics.watch_system(None)
+    assert otel_c.metric("astraea.users") == {}
+
+
+def test_the_process_reports_its_cpu_time_and_on_linux_its_memory(otel_c):
+    metrics.watch_process()
+    metrics.watch_process()  # idempotent
+    cpu = otel_c.metric("process.cpu.time")
+    assert set(cpu) == {(("cpu.mode", "user"),), (("cpu.mode", "system"),)}
+    assert cpu[(("cpu.mode", "user"),)] > 0
+    memory = otel_c.metric("process.memory.usage")
+    if Path("/proc/self/statm").exists():
+        assert 10_000_000 < memory[()] < 4_000_000_000
+    else:
+        assert memory == {}
+
+
+def test_the_jobs_read_the_state_through_their_own_connection(conn):
+    opened = []
+
+    class Conn:
+        def __enter__(self):
+            opened.append(True)
+            return conn
+
+        def __exit__(self, *exc):
+            return False
+
+    gauges = otel.watch_system(Conn)
+    try:
+        state = gauges.state()
+    finally:
+        metrics.watch_system(None)
+    assert opened == [True]
+    assert state == read_system_state(conn)
+
+
+def _run(conn: psycopg.Connection, status: str, finished: datetime) -> None:
+    conn.execute(
+        "INSERT INTO ingestion_runs (started_at, finished_at, start_date, end_date, status, windows_total,"
+        " windows_done, fetched, inserted, updated, unchanged, invalid, missing_dates, new_approaches,"
+        " error_category) VALUES (%s, %s, %s, %s, %s, 1, 1, 0, 0, 0, 0, 0, 0, 0, %s)",
+        (finished - timedelta(minutes=1), finished, date(2026, 12, 20), date(2026, 12, 22), status,
+         None if status == "success" else "network"))
+
+
+def test_the_system_state_comes_from_the_database_in_one_read(seeded):
+    conn = seeded
+    before = read_system_state(conn)
+    assert before.last_success_at is None
+
+    ok = datetime(2026, 12, 22, 7, 2, tzinfo=UTC)
+    _run(conn, "success", ok)
+    _run(conn, "failed", ok + timedelta(hours=4))  # a later failure doesn't make the data fresher
+    conn.execute("INSERT INTO users (email) VALUES ('a@example.org'), ('b@example.org')")
+    conn.execute("INSERT INTO users (email, active) VALUES ('c@example.org', false)")
+    conn.execute("INSERT INTO watchlist (neo_reference_id, priority) VALUES (%s, 'low')", (NEAR,))
+    conn.execute("INSERT INTO watchlist_proposals (neo_reference_id, basis_date, reason, metrics_snapshot, source,"
+                 " kind) VALUES (%s, %s, 'close and fast', '{}', 'rules', 'watch')", (NEAR, TODAY))
+
+    state = read_system_state(conn)
+    assert state.last_success_at == ok
+    assert state.active_users == before.active_users + 2
+    assert state.inactive_users == before.inactive_users + 1
+    assert state.watchlist_entries == before.watchlist_entries + 1
+    assert state.pending_proposals == before.pending_proposals + 1
+
+
+@responses.activate
+def test_a_pipeline_run_reports_the_system_state_it_leaves_behind(monkeypatch):
+    responses.get(FEED, json=week_feed(date(2026, 11, 1), "t"))
+    seen: list[SystemGauges | None] = []
+    monkeypatch.setattr(otel, "setup", lambda config, name: "providers")
+    monkeypatch.setattr(otel, "shutdown", lambda providers: seen.append(metrics._system))
+    env = {**ENV, "TELEMETRY_ENABLED": "true"}
+    try:
+        assert run(["--start", "2026-11-01", "--end", "2026-11-07"], env=env,
+                   open_store=lambda settings: nullcontext(InMemoryStore())) == ExitCode.OK
+    finally:
+        metrics.watch_system(None)
+    assert len(seen) == 1 and isinstance(seen[0], SystemGauges)  # in place when the final flush reads it

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -109,6 +110,39 @@ def test_the_grafana_dashboard_picks_its_data_sources_by_name_so_it_imports_anyw
     variables = {v["name"]: v for v in yaml.safe_load(dashboard)["templating"]["list"]}
     assert {name: v["type"] for name, v in variables.items()} == {
         "prometheus": "datasource", "loki": "datasource", "tempo": "datasource"}
+
+
+def prometheus_names(source: str) -> set[str]:
+    """The names our instruments get in Prometheus (OTLP translation: dots to underscores, a unit suffix,
+    _total on counters, _bucket/_sum/_count on histograms)."""
+    names: set[str] = set()
+    pattern = r'create_(counter|histogram|observable_gauge|observable_counter)\(\s*"([a-z._]+)", unit="([^"]*)"'
+    for kind, name, unit in re.findall(pattern, source):
+        base = name.replace(".", "_") + {"s": "_seconds", "By": "_bytes"}.get(unit, "")
+        names |= ({base + "_total"} if kind.endswith("counter") else
+                  {base + s for s in ("_bucket", "_sum", "_count")} if kind == "histogram" else {base})
+    return names
+
+
+def test_every_metric_on_the_dashboard_is_one_the_code_records():
+    dashboard = json.loads(read("observability/grafana/astraea.json"))
+    queried = {m for p in dashboard["panels"] for t in p.get("targets", [])
+               for m in re.findall(r"\b((?:astraea|process)_[a-z_]+)", t.get("expr") or "")}
+    recorded = prometheus_names(read("src/planetary_defense/application/metrics.py"))
+    assert "astraea_data_last_success_timestamp_seconds" in queried
+    assert queried <= recorded, queried - recorded
+
+
+def test_the_dashboard_panels_have_unique_ids_and_do_not_overlap():
+    panels = json.loads(read("observability/grafana/astraea.json"))["panels"]
+    ids = [p["id"] for p in panels]
+    assert len(ids) == len(set(ids))
+    cells: set[tuple[int, int]] = set()
+    for p in panels:
+        g = p["gridPos"]
+        mine = {(x, y) for x in range(g["x"], g["x"] + g["w"]) for y in range(g["y"], g["y"] + g["h"])}
+        assert g["x"] + g["w"] <= 24 and not mine & cells, p["title"]
+        cells |= mine
 
 
 def test_the_mcp_endpoint_is_off_by_default_in_the_deployment_template():

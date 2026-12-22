@@ -328,6 +328,10 @@ Grafana opens on the provisioned **ASTRAEA** dashboard (`observability/grafana/a
 * **LLM provider:** requests by outcome (ok, rate-limited, timeout, ...), p95 latency, tokens, agent turns per run.
 * **Data pipeline:** `neo-pipeline` runs by outcome (and why a run failed), new asteroids, and alerts scored by
   level. The scheduled job sends these only with the repository variable `TELEMETRY_ENABLED=true`.
+* **System state:** how old the data is (time since the last successful pipeline run), active accounts, proposals
+  waiting for a decision, watchlist entries, and the API process's memory (against Cloud Run's 512 MiB) and CPU.
+  The jobs report the state they leave behind; the API reads it at most every 5 minutes, and only while it has
+  traffic, so it never keeps the database awake.
 * **Logs and traces:** every log line (with a link to its trace) and the recent traces: each request with its
   `db.connect`, SQL queries, NASA/Groq calls, and for an analysis the agent's turns and tool calls.
 
