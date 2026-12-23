@@ -146,20 +146,27 @@ schedule can send theirs to your own Grafana Cloud stack instead (free tier: 10k
    top switch them if needed.
 6. **Alerts:** first check the email address of the `grafana-default-email` contact point (**Alerting → Contact
    points**). Then **Alerting → Alert rules → New alert rule**, once per row below: the `grafanacloud-…-prom` data
-   source, the query, threshold "is above" the value given (the queries already compare, so "above 0"), folder
-   `ASTRAEA`, evaluation group `astraea-1m` (every 1 minute) or `astraea-15m` (every 15 minutes).
+   source, the query, the condition "is above" the threshold given, folder `ASTRAEA`, evaluation group
+   `astraea-1m` (every 1 minute) or `astraea-15m` (every 15 minutes).
 
-   | Alert | Query | Group, pending | No data |
-   |---|---|---|---|
-   | Server errors over 5% | `sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api",http_response_status_code=~"5.."}[10m])) / sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) > 0.05 and sum(increase(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) >= 20` | 1m, 5m | Normal |
-   | Slow pages (p95 over 2 s) | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="astraea/astraea-api",http_route!~".*/analyze\|/mcp.*"}[10m]))) > 2` | 1m, 10m | Normal |
-   | Analyst falling back to rules | `sum(last_over_time(astraea_analysis_runs_total{fallback="true"}[1d])) / sum(last_over_time(astraea_analysis_runs_total[1d])) > 0.5` | 15m, 0s | Normal |
-   | Data older than 16 hours | `time() - max(max_over_time(astraea_data_last_success_timestamp_seconds[1d])) > 57600` | 15m, 0s | **Alerting** |
+   | Alert | Query | Is above | Group, pending | No data |
+   |---|---|---|---|---|
+   | Server errors over 5% | `(sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api",http_response_status_code=~"5.."}[10m])) / sum(rate(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) > 0.05) and sum(increase(http_server_request_duration_seconds_count{job="astraea/astraea-api"}[10m])) >= 20` | 0 | 1m, 5m | Normal |
+   | Slow pages (p95 over 2 s) | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="astraea/astraea-api",http_route!~".*/analyze\|/mcp.*"}[10m])))` | 2 | 1m, 10m | Normal |
+   | Analyst falling back to rules | `(sum(last_over_time(astraea_analysis_runs_total{fallback="true"}[1d])) or vector(0)) / sum(last_over_time(astraea_analysis_runs_total[1d]))` | 0.5 | 15m, 0s | Normal |
+   | Data older than 16 hours | `time() - max(max_over_time(astraea_data_last_success_timestamp_seconds[1d]))` | 57600 | 15m, 0s | **Alerting** |
+
+   In the slow-pages query, `\|` is only the table's escape: type a plain `|`.
+   In the fallback query, `or vector(0)` stands in for the `fallback="true"` series, which only exists after the
+   first fallback: without it the query is empty while all is well, and you can't tell that from "not wired up".
 
    The last one is the one that matters most: the scheduled job runs three times a day, so 16 hours means at least
    two runs failed or never started (GitHub also switches schedules off after 60 days without a commit). Its "No
-   data" is **Alerting** on purpose: no report from any job or the API for a day is itself the problem. The
-   other three stay quiet without traffic.
+   data" is **Alerting** on purpose: no report from any job or the API for a day is itself the problem. That only
+   works because its query has no comparison in it: a query ending in `> 57600` returns nothing while the data is
+   fresh, which Grafana counts as "no data", so the alert would fire all the time. The first query keeps its
+   comparisons (it needs the 20-request minimum), so it is empty when all is well: hence "above 0" and "No data"
+   Normal. All but the last stay quiet without traffic.
 
 The headers are only accepted with an `https://` endpoint (or `localhost`), so the token can't leave unencrypted.
 To switch telemetry off again, set `TELEMETRY_ENABLED` back to `"false"` and redeploy (and the variable to `false`).
