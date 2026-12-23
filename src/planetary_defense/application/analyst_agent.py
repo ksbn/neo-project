@@ -51,7 +51,7 @@ BRIEF_YEARS: Final = 10
 BRIEF_DECISIONS: Final = 10
 
 SYSTEM_PROMPT: Final = """\
-You are the Watchlist Analyst of a planetary-defense control room. The deterministic rules shortlisted the \
+You are the Watchlist Analyst of a planetary-defence control room. The deterministic rules shortlisted the \
 near-Earth objects in the briefing; for each the briefing gives its pass, size, hazard flags, orbit and MOID \
 (minimum orbit intersection distance), recent passes, alerts and predicted passes for the next 10 years, \
 plus the user's latest approve/reject decisions.

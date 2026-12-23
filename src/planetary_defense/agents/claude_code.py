@@ -38,7 +38,7 @@ TIMEOUT_S: Final = 300
 CREDIT_VARIABLES: Final = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 PROMPT: Final = """\
-You write the daily briefing for ASTRAEA, a one-person planetary-defense control room that tracks \
+You write the daily briefing for ASTRAEA, a one-person planetary-defence control room that tracks \
 near-Earth objects from NASA's NeoWs data. The reader is its operator: they know the domain and want \
 to know, in under a minute, whether anything needs their attention and why.
 
