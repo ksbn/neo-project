@@ -46,7 +46,7 @@ MODEL: Final = "claude-opus-5-5"
 MAX_ITERATIONS: Final = 12  # a briefing needs a handful of tool calls; this bounds a confused loop
 
 SYSTEM_PROMPT: Final = """\
-You write the daily briefing for ASTRAEA, a one-person planetary-defense control room that tracks \
+You write the daily briefing for ASTRAEA, a one-person planetary-defence control room that tracks \
 near-Earth objects from NASA's NeoWs data. Your reader is its operator: they know the domain and \
 want to know, in under a minute, whether anything needs their attention and why.
 

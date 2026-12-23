@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 NAME: Final = "astraea"
 INSTRUCTIONS: Final = """\
-ASTRAEA tracks near-Earth asteroids from NASA's NeoWs feed for planetary-defense work. Start with \
+ASTRAEA tracks near-Earth asteroids from NASA's NeoWs feed for planetary-defence work. Start with \
 get_situation_report. Distances are in lunar distances (LD; 1 LD = 384,400 km, the Earth-Moon distance). Alert \
 levels, lowest to highest: info, watch, warning, critical. Name an object by its name ("Apophis", "2024 YR4") or \
 NASA reference ID.
@@ -214,7 +214,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
     :class:`~planetary_defense.mcp_server.oauth.AstraeaOAuthProvider` for remote agents (ADR 0013)."""
     from planetary_defense.infrastructure.telemetry import _version
 
-    mcp = AstraeaServer(NAME, title="ASTRAEA Planetary Defense", instructions=INSTRUCTIONS, version=_version(),
+    mcp = AstraeaServer(NAME, title="ASTRAEA Planetary Defence", instructions=INSTRUCTIONS, version=_version(),
                         website_url="https://github.com/ksbn/neo-project", auth_server_provider=oauth,
                         auth=oauth.settings() if oauth is not None else None)
 
@@ -390,7 +390,7 @@ def build_server(backend: Backend, *, allow_writes: bool = True, oauth: Any = No
     @mcp.prompt(title="Daily briefing")
     def daily_briefing() -> str:
         """A short briefing on near-Earth objects for the user."""
-        return ("Write today's planetary-defense briefing from ASTRAEA. Call get_situation_report first; then "
+        return ("Write today's planetary-defence briefing from ASTRAEA. Call get_situation_report first; then "
                 "get_object for anything alerted, unusually close, or pending. Lead with what needs attention, give "
                 "distances in LD and km, say how fresh the data is, and keep it under 200 words. Change nothing.")
 

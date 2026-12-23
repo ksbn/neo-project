@@ -210,7 +210,7 @@ def create_app(
 
         lifespan = run_mcp
 
-    app = FastAPI(title="ASTRAEA Planetary Defense API", openapi_url=None, docs_url=None, redoc_url=None,
+    app = FastAPI(title="ASTRAEA Planetary Defence API", openapi_url=None, docs_url=None, redoc_url=None,
                   lifespan=lifespan)
     mcp_paths: frozenset[str] = frozenset()
     if mcp_app is not None:  # exactly these paths; not part of openapi.yaml
