@@ -355,6 +355,14 @@ Grafana opens on the provisioned **ASTRAEA** dashboard (`observability/grafana/a
 * **Logs and traces:** every log line (with a link to its trace) and the recent traces: each request with its
   `db.connect`, SQL queries, NASA/Groq calls, and for an analysis the agent's turns and tool calls.
 
+The same dashboard on the live app in Grafana Cloud, over 24 hours (23/12/2026):
+
+![System state: data 22 minutes old, 3 active accounts, 28 proposals waiting, 13 watchlist entries, and the API's memory and CPU](docs/media/grafana-system.png)
+
+![API traffic and latency: requests per second, no server errors, p95 latency, failed sign-ins, and requests and latency by route](docs/media/grafana-api.png)
+
+![Watchlist Analyst and LLM provider: 9 analysis runs, the rules stepped in once, 2 proposals written, 1 operator decision, 6.57k tokens used](docs/media/grafana-analyst.png)
+
 Our own metrics are `astraea.*` (in Prometheus: `astraea_*`). The NASA key (sent as `api_key` in URLs) is redacted
 from every span, and headers, cookies and passwords are never recorded. `neo-analyst` and `neo-pipeline` report as their own services
 (`astraea-analyst`, `astraea-pipeline`), and every process as its own instance, so each short run's counts survive.
